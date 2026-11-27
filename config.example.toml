@@ -1,0 +1,69 @@
+# AI Apply example config. Copy to ~/.config/aia/config.toml and edit.
+# Env overrides: AIA_VERBOSE, AIA_DEBUG, AIA_CONFIG, AIA_MODEL
+# No job-application features exist in this project by design.
+
+[llm]
+default_backend = "ollama_local"
+default_model = "qwen2.5:7b"
+base_url = "http://localhost:11434"
+keep_alive = "5m"
+context_size = 8192
+timeout_seconds = 120
+
+[llm.remote_ollama]
+enabled = false
+base_url = ""
+# bearer_token = ""  # do not store secrets here; use env AIA_REMOTE_OLLAMA_TOKEN
+
+[llm.openai]
+enabled = false
+# api_key_env = "OPENAI_API_KEY"
+
+[llm.gemini]
+enabled = false
+# api_key_env = "GEMINI_API_KEY"
+
+[llm.grok]
+enabled = false
+# api_key_env = "GROK_API_KEY"
+
+[routing]
+# Specialist backend used only for complex tasks, when enabled.
+specialist_backend = ""
+specialist_model = ""
+
+[permissions]
+# Global permissions. Plugins inherit these and can only restrict them,
+# unless an explicit per-plugin override is set in [plugins.<name>].
+fs_read = true
+fs_write = true
+fs_create = true
+fs_delete = true
+exec_oneliner = true
+exec_script = true
+clipboard_read = true
+clipboard_write = true
+system_lookup = true
+notes_read = true
+doc_export = true
+network_llm = false  # local-only by default; remote backends need this true
+
+[scope]
+# Home directory by default. Relative entries are resolved against $HOME.
+allowed_roots = ["~"]
+excluded = ["~/.ssh", "~/.gnupg", "~/.aws", "~/.config/aia", ".git"]
+require_approval_for_mutations = true
+delete_to_trash = true
+
+[notes]
+# Obsidian vaults / note dirs. Missing paths are skipped silently.
+vaults = ["~/Documents/notes/Artham", "~/Documents/notes"]
+notes_dirs = ["~/.config/aia/notes"]
+
+[clipboard]
+# Wayland first, X11 only as fallback.
+preferred = "wayland"
+
+[daemon]
+# Slice 3 (planned). No daemon is built in Slice 1+2.
+enabled = false

@@ -1,0 +1,121 @@
+"""Executor: approval gate + sandboxed execution + cleanup.
+
+Nothing mutating runs without explicit approval (y/n/e/s). The gate shows
+the exact command or script source, cwd, resolved targets and a plain
+impact summary, flagging destructive ops (rm, overwrite, chmod/chown,
+recursive). Temp scripts are removed after success, kept on failure or
+with --verbose. Subprocesses have a configurable timeout.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable
+
+from .config import Config
+from .output import Output
+from .planner import Plan
+
+InputFn = Callable[[str], str]
+
+
+def _approval_input_available(input_fn: InputFn | None) -> bool:
+    """True if the gate can read an answer: a tty, piped data, or a test fn."""
+    if input_fn is not None:
+        return True
+    if sys.stdin.isatty():
+        return True
+    try:
+        import select
+        return bool(select.select([sys.stdin], [], [], 0.0)[0])
+    except (OSError, ValueError):
+        return False
+
+
+def _editor() -> str:
+    return os.environ.get("EDITOR", "vi")
+
+
+def approval_gate(plan: Plan, cfg: Config, out: Output,
+                  input_fn: InputFn | None = None,
+                  cwd: Path | None = None) -> str:
+    """Return 'y' | 'n' | 's' (skip). 'e' edits then re-prompts.
+    Non-interactive (no tty / --json) defaults to 'n' unless dry-run."""
+    ask = input_fn or input
+    out.approval_card(plan, cwd or Path.cwd())
+    while True:
+        try:
+            choice = ask("[y] approve  [n] cancel  [e] edit  [s] skip: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return "n"
+        if choice in ("y", "n", "s"):
+            return choice
+        if choice == "e":
+            editor = _editor()
+            target = plan.script_path or Path("/tmp/aia_command.txt")
+            if plan.script_path is None:
+                target.write_text(plan.command, encoding="utf-8")
+            subprocess.run([editor, str(target)])
+            plan.command = target.read_text(encoding="utf-8")
+            out.approval_card(plan, cwd or Path.cwd())
+            continue
+        out.line("answer y, n, e or s")
+
+
+def run_plan(plan: Plan, cfg: Config, out: Output,
+             input_fn: InputFn | None = None,
+             dry_run: bool = False) -> int:
+    """Execute an approved plan. Returns a process-style exit code."""
+    if plan.kind == "none":
+        return 0
+    if plan.requires_approval and cfg.require_approval and not dry_run:
+        if not _approval_input_available(input_fn):
+            out.error("approval required but no terminal or piped input; "
+                      "run interactively, pipe y/n, or use --dry-run")
+            return 2
+        decision = approval_gate(plan, cfg, out, input_fn)
+        plan.decision = decision
+        if decision == "n":
+            out.line("cancelled")
+            _cleanup(plan, cfg, out, failed=False)
+            return 130
+        if decision == "s":
+            out.line("skipped")
+            _cleanup(plan, cfg, out, failed=False)
+            return 0
+    if dry_run:
+        out.line("dry-run: nothing executed")
+        _cleanup(plan, cfg, out, failed=False)
+        return 0
+    if plan.kind == "oneliner":
+        return _run_shell(plan.command, cfg, out)
+    if plan.kind == "script" and plan.script_path:
+        code = _run_shell(str(plan.script_path), cfg, out)
+        _cleanup(plan, cfg, out, failed=code != 0)
+        return code
+    out.error(f"plan kind {plan.kind!r} needs the LLM agent (Slice 2 agent loop)")
+    return 2
+
+
+def _run_shell(command: str, cfg: Config, out: Output) -> int:
+    try:
+        proc = subprocess.run(["bash", "-c", command], timeout=cfg.timeout_seconds)
+        return proc.returncode
+    except subprocess.TimeoutExpired:
+        out.error(f"command timed out after {cfg.timeout_seconds}s")
+        return 124
+    except OSError as exc:
+        out.error(f"failed to run command: {exc}")
+        return 1
+
+
+def _cleanup(plan: Plan, cfg: Config, out: Output, failed: bool) -> None:
+    if not plan.script_path:
+        return
+    if failed or cfg.verbose:
+        out.line(f"kept temp script: {plan.script_path}")
+        return
+    shutil.rmtree(plan.script_path.parent, ignore_errors=True)

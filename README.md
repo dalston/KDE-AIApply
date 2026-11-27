@@ -1,0 +1,62 @@
+# AI Apply (`aia`) — Slice 1+2, CLI first
+
+Local-first, general-purpose agentic assistant for a KDE Plasma 6
+workstation. **General workstation use only — no job-application features.**
+
+Built: Slice 1 (Foundation) + Slice 2 (Core Engine & Local Ollama).
+Planned, not built: daemon, GUI, Plasmoid, Dolphin menu — see `ROADMAP.md`.
+
+## What works now
+- `aia` CLI: direct targets, globs, `--list-file`, INI `[group_name]` lists,
+  `--group`, stdin piping, `--resume`, `--dry-run`, `--verbose`, `--json`
+- Local-only fast path (no LLM needed): `aia list`, `aia search <pattern>`,
+  `aia count`, `aia doctor`
+- Local Ollama backend (`http://localhost:11434`, default model
+  `qwen2.5:7b`, configurable); remote backends are typed stubs
+- Approval gate before any mutation/script/deletion (`y`/`n`/`e`/`s`);
+  deletions go to XDG Trash; scope defaults to home, excluding
+  `~/.ssh`, `~/.gnupg`, `.git` and similar paths
+- Session store with named working sets (`@last`, `@set1`) for
+  multi-turn inspect-then-act
+- Wayland first for clipboard (planned Slice 3); X11 only as fallback
+
+## Workstation test (openSUSE Tumbleweed, Plasma 6, Wayland)
+```bash
+git clone https://github.com/dalston/KDE-AIApply.git
+cd KDE-AIApply
+./install.sh
+aia --version
+aia doctor
+# Ollama (once, on the workstation):
+#   sudo zypper install ollama   # or the Ollama install for Tumbleweed
+#   systemctl --user start ollama   # or: ollama serve
+#   ollama pull qwen2.5:7b
+#   ollama list
+aia list ~/Documents/notes
+aia search TODO ~/Documents/notes --verbose
+echo "hello" | aia "list files"
+aia "search TODO" --list-file targets.txt --group notes
+aia --resume <id> "search FIXME"   # after a search, @last holds the hits
+aia --dry-run "list *.md" ~/Documents
+```
+
+## Config
+Copy `config.example.toml` to `~/.config/aia/config.toml`.
+Env overrides: `AIA_VERBOSE`, `AIA_DEBUG`, `AIA_CONFIG`, `AIA_MODEL`.
+Default vaults: `~/Documents/notes/Artham`, `~/Documents/notes`
+(missing paths are skipped silently).
+
+## Uninstall
+```bash
+./scripts/uninstall.sh            # keeps config + session data
+./scripts/uninstall.sh --yes-remove-data   # also removes them, with a prompt
+```
+
+## Licence
+None chosen yet. See `docs/license-suggestions.md` (MIT recommended).
+
+## Docs
+- `AI_README.md` — full vision, spec, and vibe-coding guidelines
+- `ROADMAP.md` — what is built, what is planned, and the future ideas
+  (daemon, GUI, Plasmoid, Dolphin, AppImage, farming tasks out to
+  other agentic AIs)

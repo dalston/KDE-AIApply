@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-apply"
+version = "0.1.0"
+description = "AI Apply (aia): local-first, general-purpose agentic assistant for KDE Plasma 6 workstations. CLI first."
+readme = "README.md"
+requires-python = ">=3.11"
+# No licence chosen yet - see docs/license-suggestions.md. No `license`
+# field here until David picks one (MIT recommended).
+authors = [{ name = "David Alston" }]
+keywords = ["kde", "plasma", "ollama", "cli", "assistant"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.4"]
+rich = ["rich>=13"]
+
+[project.scripts]
+aia = "ai_apply.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
