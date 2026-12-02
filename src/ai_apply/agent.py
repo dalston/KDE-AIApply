@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .config import Config
 from .executor import run_plan
-from .llm.base import OllamaUnavailable
+from .llm.base import ModelNotFoundError, OllamaUnavailable
 from .llm.stubs import load_backend
 from .output import Metrics, Output
 from .planner import plan
@@ -89,7 +89,7 @@ def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
             planned.summary = data.get("summary", planned.summary)
             if data.get("kind") == "oneliner":
                 planned.kind, planned.command = "oneliner", data["command"]
-        except OllamaUnavailable as exc:
+        except (OllamaUnavailable, ModelNotFoundError) as exc:
             out.error(str(exc))
             metrics.failed += 1
             out.summary(metrics)

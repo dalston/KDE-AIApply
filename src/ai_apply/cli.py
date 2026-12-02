@@ -24,7 +24,7 @@ from . import __version__
 from .agent import run_prompt
 from .config import Config, load_config
 from .executor import run_plan
-from .llm.base import OllamaUnavailable
+from .llm.base import ModelNotFoundError, OllamaUnavailable
 from .llm.ollama_local import OllamaLocalBackend
 from .output import Metrics, Output
 from .planner import plan
@@ -91,6 +91,10 @@ def _doctor(cfg: Config, out: Output) -> int:
         models = OllamaLocalBackend(cfg).list_models()
         out.ok(f"ollama: {len(models)} model(s): "
                + ", ".join(m.name for m in models))
+        if not any(m.name == cfg.model or m.name == f"{cfg.model}:latest"
+                   for m in models):
+            out.warn(f"config model '{cfg.model}' is not pulled; "
+                     f"run `ollama pull {cfg.model}` or pick one listed above")
     except OllamaUnavailable as exc:
         out.warn(str(exc))
     out.line(f"config model: {cfg.model}  backend: {cfg.backend}")
@@ -177,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     except (PermissionError, ValueError, FileNotFoundError) as exc:
         out.error(str(exc))
         return 2
-    except OllamaUnavailable as exc:
+    except (OllamaUnavailable, ModelNotFoundError) as exc:
         out.error(str(exc))
         return 3
 

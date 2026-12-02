@@ -10,6 +10,15 @@ class OllamaUnavailable(RuntimeError):
     """Ollama is not reachable on localhost. Non-LLM work still works."""
 
 
+class ModelNotFoundError(RuntimeError):
+    """Ollama is up, but the requested model is not pulled.
+
+    Kept separate from OllamaUnavailable on purpose: a missing model used
+    to be misreported as "Ollama is not reachable", which sent the user
+    chasing the server when the fix was just `ollama pull <model>`.
+    """
+
+
 class BackendNotConfigured(RuntimeError):
     """A stub / remote backend was selected but is not configured."""
 
