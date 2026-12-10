@@ -1,4 +1,4 @@
-# AI Apply (`aia`) — Slice 1+2, CLI first
+#AI Apply (`aia`) — Slice 1+2, CLI first
 
 Local-first, general-purpose agentic assistant for a KDE Plasma 6
 workstation. **General workstation use only — no job-application features.**
