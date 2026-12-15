@@ -74,6 +74,12 @@ No job-application features, by design.
   `@{filename}` attachment with neovim-style completion menu
   (raw-terminal editor, piped stdin falls back to plain lines).
   Tests: `tests/test_answer_and_shell.py`
+- Multi-step + editor (Dec 14, 2026): Tab accepts menu selection,
+  Ctrl-N/Ctrl-P navigate; readline-backed vi (default)/emacs editing
+  honouring ~/.inputrc, bash-like history file; write-file mode
+  (hledger .rules from @100.csv) generating content behind the gate;
+  agent loop with observations, done plans, failure repair, and one
+  JSON repair retry. Tests: `tests/test_multistep_and_editor.py`
 
 ## Planned — Slice 3, rest (Daemon & State)
 - `daemon.py` (`aiad`, systemd `--user` unit, Unix socket / D-Bus /

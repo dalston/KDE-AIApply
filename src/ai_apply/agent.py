@@ -25,7 +25,7 @@ from .executor import run_plan
 from .llm.base import ModelNotFoundError, OllamaUnavailable
 from .llm.stubs import load_backend
 from .output import Metrics, Output
-from .planner import MULTI_STEP, READ_ONLY, plan, plan_from_llm, validate_intent
+from .planner import MULTI_STEP, READ_ONLY, WRITE_FILE, Plan, plan, plan_from_llm, validate_intent
 from .plugins.filesystem import FilesystemPlugin
 from .plugins.knowledge_notes import KnowledgeNotesPlugin
 from .router import route, route_local_only
@@ -40,6 +40,12 @@ SYSTEM_PROMPT = (
     "a complete script:\n"
     '{"kind": "script", "script_kind": "bash"|"python", '
     '"source": "<full script source>", "summary": "<one line>"}\n'
+    "Multi-step tasks: do one step per reply and add "
+    '"more_steps": true when you need to see the result before '
+    "deciding the next step; you will be shown the exit code and "
+    'output. Reply {"kind": "done", "summary": "<what was accomplished>"} '
+    "when the task is complete. If a step failed, reply with a "
+    "corrected plan or done with an explanation.\n"
     "Rules: touch only the given targets; quote every path; never "
     "propose rm -rf (use `gio trash` for deletions); never delete, "
     "rename, or overwrite anything unless the task explicitly asks; "
@@ -62,7 +68,10 @@ def _notes_context(prompt: str, cfg: Config, backend_name: str,
     return ""
 
 
-_TEXT_SUFFIXES = {".md", ".markdown", ".txt", ".text", ".org", ".rst"}
+_TEXT_SUFFIXES = {".md", ".markdown", ".txt", ".text", ".org", ".rst",
+                  ".csv", ".tsv", ".rules", ".ledger", ".journal",
+                  ".toml", ".json", ".yaml", ".yml", ".ini", ".cfg",
+                  ".py", ".sh", ".bash", ".zsh", ".log"}
 _STOPWORDS = {"summarize", "summarise", "summary", "explain", "describe",
               "review", "analyse", "analyze", "compare", "what", "why",
               "how", "who", "when", "where", "which", "tell", "give",
@@ -162,12 +171,34 @@ def _answer(prompt: str, targets: list[Path], cfg: Config, out: Output,
     return metrics
 
 
+def _parse_llm_json(reply: str) -> Any:
+    """Parse a plan reply, tolerating fences, prose, literal newlines
+    inside strings, and trailing commas -- the usual small-model slips."""
+    text = reply.strip()
+    if "```" in text:
+        text = re.sub(r"```(?:json)?\s*", "", text).replace("```", "")
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("no JSON object in reply")
+    candidate = text[start:end + 1]
+    for attempt in (candidate, re.sub(r",\s*([}\]])", r"\1", candidate)):
+        try:
+            return json.loads(attempt, strict=False)
+        except json.JSONDecodeError:
+            continue
+    return json.loads(candidate, strict=False)  # raise the real error
+
+
 def _ask_llm(prompt: str, targets: list[Path], cfg: Config, out: Output,
-             route_info, backend: Any | None):
-    """One LLM round-trip -> validated Plan. Raises on any failure."""
+             route_info, backend: Any | None,
+             history: str = "") -> Plan:
+    """LLM round-trip -> validated Plan, one repair retry on bad JSON.
+
+    ``history`` carries prior steps' observations for multi-step work.
+    """
     # Piped stdin is task context, read only now (non-blocking) so it is
     # not consumed before an approval gate that needs the same stdin.
-    if not sys.stdin.isatty():
+    if not sys.stdin.isatty() and not history:
         try:
             import select
             if select.select([sys.stdin], [], [], 0.0)[0]:
@@ -175,17 +206,143 @@ def _ask_llm(prompt: str, targets: list[Path], cfg: Config, out: Output,
                     prompt = f"{prompt}\n--- stdin ---\n{stdin_text}"
         except (OSError, ValueError):
             pass
-    hint = ("This is multi-step work: reply with a script plan."
+    hint = ("This is multi-step work: reply with a script plan, or one "
+            "step at a time with more_steps."
             if MULTI_STEP.search(prompt) else
             "Prefer a one-liner; use a script only if truly multi-step.")
     backend = backend or load_backend(route_info.backend, cfg)
-    reply = backend.generate(
-        f"{SYSTEM_PROMPT}\n{hint}\nTargets: {targets}"
-        f"{_notes_context(prompt, cfg, route_info.backend, out)}"
-        f"\nTask: {prompt}",
-        model=route_info.model, think=cfg.think)
-    data = json.loads(reply[reply.index("{"):reply.rindex("}") + 1])
-    return validate_intent(prompt, plan_from_llm(data, targets))
+    base = (f"{SYSTEM_PROMPT}\n{hint}\nTargets: {targets}"
+            f"{_notes_context(prompt, cfg, route_info.backend, out)}"
+            f"\nTask: {prompt}")
+    if history:
+        base += f"\n\n--- steps so far ---\n{history}\nNext step or done:"
+    last_error: Exception | None = None
+    for attempt in range(2):
+        ask = base if attempt == 0 else (
+            f"{base}\n\nYour previous reply was not valid JSON "
+            f"({last_error}). Reply with ONLY the JSON object, "
+            "properly escaped.")
+        reply = backend.generate(ask, model=route_info.model,
+                                 think=cfg.think)
+        try:
+            return validate_intent(
+                prompt, plan_from_llm(_parse_llm_json(reply), targets))
+        except (ValueError, KeyError, IndexError) as exc:
+            last_error = exc
+            out.verbose_line(f"plan reply invalid ({exc}); "
+                             + ("asking model to repair" if attempt == 0
+                                else "giving up"))
+    raise ValueError(str(last_error))
+
+
+def _write_file(prompt: str, targets: list[Path], cfg: Config, out: Output,
+                route_info, backend: Any | None, metrics: Metrics,
+                dry_run: bool, input_fn) -> Metrics:
+    """'write a ... file' -> generate content, gate, write atomically.
+
+    Output path: an explicit filename in the prompt, else the first
+    attached file's stem with the requested suffix, else aia-output.
+    Existing files are never overwritten without the gate saying so
+    (auto-approve counts; the card shows OVERWRITE plainly).
+    """
+    backend = backend or load_backend(route_info.backend, cfg)
+    context = _answer_context(prompt, targets, cfg, route_info.backend,
+                              out, max_chars=6000)
+    # Attached files ride in the prompt from the shell; also read any
+    # explicit targets the suffix filter missed (e.g. .csv samples).
+    for target in targets:
+        if target.is_file() and target.name not in context:
+            try:
+                context += (f"\n\n[{target.name}]\n"
+                            + target.read_text(encoding="utf-8",
+                                               errors="replace")[:3000])
+            except OSError:
+                pass
+    try:
+        reply = backend.generate(
+            "You are aia, a local workstation assistant. Produce ONLY "
+            "the file content requested -- no prose, no markdown "
+            "fences, no explanation. Base it on the context (sample "
+            "data) when provided; use placeholder account names only "
+            "where the context gives none.\n"
+            f"\n--- context ---\n{context or '(none)'}\n"
+            f"\nRequest: {prompt}",
+            model=route_info.model, think=cfg.think)
+    except (OllamaUnavailable, ModelNotFoundError) as exc:
+        out.error(str(exc))
+        metrics.failed += 1
+        out.summary(metrics)
+        return metrics
+    content = reply.strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```[a-z]*\n?|```$", "", content,
+                         flags=re.IGNORECASE).strip()
+    if not content:
+        out.error("model produced no file content; nothing written")
+        metrics.failed += 1
+        out.summary(metrics)
+        return metrics
+    destination = _write_destination(prompt, targets)
+    if not cfg.is_allowed(destination):
+        out.error(f"{destination} is outside the allowed scope; "
+                  "nothing written")
+        metrics.failed += 1
+        out.summary(metrics)
+        return metrics
+    exists = destination.exists()
+    planned = Plan(kind="oneliner", command=f"write {destination}",
+                   targets=[destination],
+                   summary=(f"{'OVERWRITE' if exists else 'Write'} "
+                            f"{destination.name} ({len(content)} chars)"),
+                   destructive=exists, requires_approval=True)
+    out.line(content)
+    if dry_run:
+        out.approval_card(planned, Path.cwd())
+        out.line("dry-run: nothing written")
+        metrics.skipped = 1
+        out.summary(metrics)
+        return metrics
+    code = _gate_write(planned, cfg, out, input_fn)
+    if code == 0:
+        tmp = destination.with_suffix(destination.suffix + ".aia-tmp")
+        tmp.write_text(content + "\n", encoding="utf-8")
+        tmp.replace(destination)
+        out.ok(f"wrote {destination}")
+        metrics.applied = 1
+    elif planned.decision in ("n", "s") or code == 130:
+        metrics.skipped = 1
+    else:
+        metrics.failed = 1
+    out.summary(metrics)
+    return metrics
+
+
+def _gate_write(planned: Plan, cfg: Config, out: Output, input_fn) -> int:
+    from .executor import approval_gate
+    if cfg.auto_approve or not cfg.require_approval:
+        out.approval_card(planned, Path.cwd())
+        out.warn("auto-approved (--auto-approve)" if cfg.auto_approve
+                 else "approval not required by config")
+        planned.decision = "y"
+        return 0
+    decision = approval_gate(planned, cfg, out, input_fn)
+    planned.decision = decision
+    return 0 if decision == "y" else 130
+
+
+def _write_destination(prompt: str, targets: list[Path]) -> Path:
+    named = re.search(r"\b([\w./~-]+\.[a-z0-9]{1,8})\b", prompt)
+    suffix_match = re.search(r"\.([a-z0-9]{1,8})\b", prompt)
+    attached = [t for t in targets if t.is_file()]
+    if named and not (attached and named.group(1) == attached[0].name):
+        path = Path(named.group(1)).expanduser()
+        return path if path.is_absolute() else Path.cwd() / path
+    suffix = f".{suffix_match.group(1)}" if suffix_match else ".txt"
+    if attached:
+        return attached[0].with_suffix(suffix) \
+            if attached[0].suffix != suffix else \
+            attached[0].with_name(attached[0].stem + "-out" + suffix)
+    return Path.cwd() / f"aia-output{suffix}"
 
 
 def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
@@ -232,34 +389,79 @@ def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
                          "no plan will be executed")
         return _answer(prompt, targets, cfg, out, route_info, backend,
                        metrics)
+    if WRITE_FILE.search(prompt):
+        out.verbose_line("write-file request: generating content, "
+                         "gated before writing")
+        metrics.planned += 1
+        return _write_file(prompt, targets, cfg, out, route_info, backend,
+                           metrics, dry_run, input_fn)
     planned = plan(prompt, targets, cfg)
-    metrics.planned += 1
-    if planned.kind == "tool" and planned.command == prompt.strip():
+    if planned.kind != "tool" or planned.command != prompt.strip():
+        # Local planner already has an executable plan: single step.
+        metrics.planned += 1
+        code = run_plan(planned, cfg, out, input_fn=input_fn,
+                        dry_run=dry_run)
+        _record(metrics, planned, code)
+        session.turns.append({"prompt": prompt, "code": code})
+        out.summary(metrics)
+        return metrics
+    # Agent loop: plan -> gate -> execute -> observe -> next step,
+    # until the model says done, a step is refused, or max_steps hits.
+    # A failed step is fed back for one corrected attempt per round.
+    history = ""
+    code = 0
+    for step in range(1, cfg.max_steps + 1):
         try:
-            planned = _ask_llm(prompt, targets, cfg, out, route_info, backend)
+            planned = _ask_llm(prompt, targets, cfg, out, route_info,
+                               backend, history=history)
         except (OllamaUnavailable, ModelNotFoundError) as exc:
             out.error(str(exc))
             metrics.failed += 1
-            out.summary(metrics)
-            return metrics
+            break
         except (ValueError, KeyError, IndexError) as exc:
             out.error(f"LLM reply was not a valid plan ({exc}); "
                       "nothing executed")
             metrics.failed += 1
-            out.summary(metrics)
-            return metrics
+            break
         except Exception as exc:  # stub backend etc.
             out.warn(f"backend {route_info.backend} unavailable ({exc})")
             metrics.failed += 1
-            out.summary(metrics)
-            return metrics
-    code = run_plan(planned, cfg, out, input_fn=input_fn, dry_run=dry_run)
+            break
+        if planned.kind == "done":
+            out.ok(planned.summary)
+            if step > 1 and code == 0:
+                metrics.applied = max(metrics.applied, 1)
+            break
+        metrics.planned += 1
+        out.verbose_line(f"step {step}/{cfg.max_steps}: {planned.summary}")
+        code = run_plan(planned, cfg, out, input_fn=input_fn,
+                        dry_run=dry_run)
+        if dry_run or planned.decision in ("n", "s") or code == 130:
+            metrics.skipped = 1
+            break
+        if code == 0:
+            metrics.applied += 1
+        history += (f"\nStep {step}: {planned.summary}\n"
+                    f"Command: {planned.command}\nExit code: {code}\n"
+                    f"Output:\n{planned.output or '(none)'}\n")
+        if code != 0 and step == cfg.max_steps:
+            metrics.failed += 1
+            break
+        if not planned.more_steps and code == 0:
+            break
+        if step == cfg.max_steps:
+            out.warn(f"stopped at max_steps={cfg.max_steps}; "
+                     "raise with --max-steps or /steps")
+            metrics.failed += 1 if code else 0
+    session.turns.append({"prompt": prompt, "code": code})
+    out.summary(metrics)
+    return metrics
+
+
+def _record(metrics: Metrics, planned: Plan, code: int) -> None:
     if planned.decision in ("n", "s"):
         metrics.skipped = 1
     else:
         metrics.applied = 1 if code == 0 else 0
         metrics.failed = 0 if code == 0 else 1
         metrics.skipped = 1 if code == 130 else 0
-    session.turns.append({"prompt": prompt, "code": code})
-    out.summary(metrics)
-    return metrics

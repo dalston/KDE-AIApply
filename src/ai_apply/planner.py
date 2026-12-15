@@ -44,6 +44,13 @@ READ_ONLY = re.compile(
 DESTRUCTIVE_VERBS = re.compile(
     r"\b(delete|trash|remove|erase|wipe|rename|move|chmod|chown|"
     r"overwrite|replace|convert|clean ?up|purge|archive)\b", re.IGNORECASE)
+# "write/create/draft/generate a ... file" asks for file *content*, not
+# a shell command. Those prompts generate the content directly and
+# write it behind the approval gate -- no fragile JSON-escaped script.
+WRITE_FILE = re.compile(
+    r"^\s*(write|create|draft|generate|compose|make)\b.*"
+    r"\b(file|script|config|rules|ledger|journal|note|document|"
+    r"\.[a-z0-9]{1,8})\b", re.IGNORECASE)
 _MAX_SOURCE = 20_000  # chars; a plan script is reviewable or it is refused
 
 
@@ -58,6 +65,8 @@ class Plan:
     destructive: bool = False
     requires_approval: bool = True
     decision: str = ""  # set by the executor: "y" | "n" | "s" | ""
+    more_steps: bool = False  # LLM: observe output, then plan again
+    output: str = ""  # captured stdout+stderr, fed back as observation
 
     def __post_init__(self) -> None:
         if self.targets is None:
@@ -134,17 +143,24 @@ def plan_from_llm(data: Any, targets: list[Path]) -> Plan:
       {"kind": "oneliner", "command": "...", "summary": "..."}
       {"kind": "script", "script_kind": "bash"|"python",
        "source": "...", "summary": "..."}   ("command" accepted for source)
+      {"kind": "done", "summary": "..."}     (multi-step loop finished)
+    Any plan may carry "more_steps": true to continue the agent loop.
     """
     if not isinstance(data, dict):
         raise ValueError("LLM plan is not a JSON object")
     kind = str(data.get("kind", "")).strip().lower()
     summary = str(data.get("summary", "")).strip() or "LLM-planned action"
+    more_steps = bool(data.get("more_steps"))
+    if kind == "done":
+        return Plan(kind="done", targets=targets, summary=summary,
+                    requires_approval=False)
     if kind == "oneliner":
         command = _strip_fences(str(data.get("command", "")))
         if not command or "\n" in command:
             raise ValueError("LLM oneliner plan needs a single-line command")
         return Plan(kind="oneliner", command=command, targets=targets,
-                    summary=summary, requires_approval=True)
+                    summary=summary, requires_approval=True,
+                    more_steps=more_steps)
     if kind == "script":
         script_kind = str(data.get("script_kind", "bash")).strip().lower()
         if script_kind not in ("bash", "python"):
@@ -154,7 +170,8 @@ def plan_from_llm(data: Any, targets: list[Path]) -> Plan:
         path = write_temp_script(source, script_kind)
         return Plan(kind="script", command=str(path), script_path=path,
                     script_kind=script_kind, targets=targets,
-                    summary=summary, requires_approval=True)
+                    summary=summary, requires_approval=True,
+                    more_steps=more_steps)
     raise ValueError(f"LLM plan kind {kind!r} is not executable "
                      "(expected 'oneliner' or 'script')")
 

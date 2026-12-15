@@ -5,9 +5,12 @@ An AI-shell REPL with:
   /auto-approve, /dry-run, /backend, /status, /help, /exit) and to run
   plugin commands (/notes, /clip, /getent, /whoami, /export, /doctor).
 - ``@{filename}`` references: type ``@`` and an inline completion menu
-  (neovim-style) offers paths; Tab/Shift-Tab or arrows move, Enter
-  accepts, Esc closes. Accepted files are included as context and as
-  targets for the prompt.
+  (neovim-style) offers paths; Tab accepts the selected item,
+  Ctrl-N/Ctrl-P or arrows move, Enter accepts/submits, Esc closes.
+  Accepted files are included as context and as targets.
+- Readline editing: vi mode by default (Esc = normal mode), emacs
+  selectable; ``set editing-mode`` / ``set history-size`` honoured
+  from ~/.inputrc, bash-like appended history file.
 - ``/`` at line start opens the same menu for slash commands.
 
 Zero dependencies: the line editor is a small raw-terminal state
@@ -46,13 +49,18 @@ SLASH_COMMANDS: dict[str, str] = {
     "/export": "/export <input> <output> [--force]",
     "/doctor": "environment checks",
     "/session": "show session id",
+    "/mode": "/mode [vi|emacs] -- readline editing mode (default vi)",
+    "/steps": "/steps [n] -- agent loop max rounds",
+    "/history": "show recent shell history",
     "/clear": "clear the screen",
     "/exit": "leave the shell",
     "/quit": "leave the shell",
 }
 _AT_REF = re.compile(r"@\{([^}]+)\}|@([^\s@]+)")
 _TEXT_SUFFIXES = {".md", ".markdown", ".txt", ".text", ".org", ".rst",
-                  ".py", ".sh", ".toml", ".json", ".yaml", ".yml"}
+                  ".py", ".sh", ".toml", ".json", ".yaml", ".yml",
+                  ".csv", ".tsv", ".rules", ".ledger", ".journal",
+                  ".ini", ".cfg", ".log"}
 
 
 # -- completion (pure) ------------------------------------------------------
@@ -132,11 +140,20 @@ class LineEditor:
 
     feed() takes a character or a named key (ENTER, TAB, SHIFT_TAB,
     ESC, BACKSPACE, DELETE, LEFT, RIGHT, HOME, END, UP, DOWN,
-    CTRL_A/E/K/U/W/C/D) and returns 'submit' | 'cancel' | 'eof' | None.
+    CTRL_A/B/C/D/E/F/K/N/P/U/W, ALT_B/D/F) and returns
+    'submit' | 'cancel' | 'eof' | None.
+
+    TAB accepts the selected menu item; CTRL_N/CTRL_P (and arrows)
+    move the selection, or walk history when no menu is open.
+    Editing follows readline: vi mode (default; ESC for normal mode
+    with h/l/j/k, b/w/e, 0/$, x, D, dd, u, i/a/A/I) or emacs mode.
     """
 
-    def __init__(self, cwd: Path | None = None) -> None:
+    def __init__(self, cwd: Path | None = None,
+                 editing_mode: str = "vi") -> None:
         self.cwd = cwd or Path.cwd()
+        self.editing_mode = "emacs" if editing_mode.startswith("e") else "vi"
+        self.mode = "insert"  # vi: insert|normal; emacs: always insert
         self.buffer = ""
         self.cursor = 0
         self.history: list[str] = []
@@ -145,6 +162,8 @@ class LineEditor:
         self.menu_idx = 0
         self._token_start = 0
         self.result = ""
+        self._undo: list[tuple[str, int]] = []
+        self._pending = ""  # vi operator awaiting second key (d/c)
 
     # menu ---------------------------------------------------------------
     def _refresh_menu(self) -> None:
@@ -189,6 +208,7 @@ class LineEditor:
     def feed(self, key: str) -> str | None:
         if key == "CTRL_C":
             self.buffer, self.cursor, self.menu = "", 0, []
+            self.mode = "insert"
             return "cancel"
         if key == "CTRL_D":
             return "eof" if not self.buffer else None
@@ -196,21 +216,32 @@ class LineEditor:
             if self.menu and self._accept_menu():
                 return None
             self.result = self.buffer
-            if self.buffer.strip():
+            if self.buffer.strip() and \
+                    (not self.history or self.history[-1] != self.buffer):
                 self.history.append(self.buffer)
             self.buffer, self.cursor, self.menu = "", 0, []
             self._hist_idx = None
+            self.mode = "insert"
             return "submit"
-        if key == "TAB" and self.menu:
-            self.menu_idx = (self.menu_idx + 1) % len(self.menu)
+        if key == "TAB":
+            if not self.menu:
+                self._refresh_menu()
+            self._accept_menu()
             return None
         if key == "SHIFT_TAB" and self.menu:
             self.menu_idx = (self.menu_idx - 1) % len(self.menu)
             return None
         if key == "ESC":
-            self.menu = []
+            if self.menu:
+                self.menu = []
+            elif self.editing_mode == "vi" and self.mode == "insert":
+                self.mode = "normal"
+                self.cursor = max(0, self.cursor - 1)
             return None
-        if key in ("UP", "DOWN"):
+        if self.editing_mode == "vi" and self.mode == "normal":
+            return self._feed_normal(key)
+        if key in ("UP", "DOWN", "CTRL_P", "CTRL_N"):
+            key = "UP" if key in ("UP", "CTRL_P") else "DOWN"
             if self.menu:
                 step = -1 if key == "UP" else 1
                 self.menu_idx = (self.menu_idx + step) % len(self.menu)
@@ -230,10 +261,20 @@ class LineEditor:
             self.cursor -= 1
         elif key == "DELETE" and self.cursor < len(self.buffer):
             self.buffer = self.buffer[:self.cursor] + self.buffer[self.cursor + 1:]
-        elif key == "LEFT":
+        elif key in ("LEFT", "CTRL_B"):
             self.cursor = max(0, self.cursor - 1)
-        elif key == "RIGHT":
+        elif key in ("RIGHT", "CTRL_F"):
             self.cursor = min(len(self.buffer), self.cursor + 1)
+        elif key == "ALT_B":
+            self.cursor = len(re.sub(r"\S+\s*$", "",
+                                     self.buffer[:self.cursor]))
+        elif key == "ALT_F":
+            match = re.match(r"\s*\S+", self.buffer[self.cursor:])
+            self.cursor += len(match.group(0)) if match else 0
+        elif key == "ALT_D":
+            match = re.match(r"\s*\S+", self.buffer[self.cursor:])
+            end = self.cursor + (len(match.group(0)) if match else 0)
+            self.buffer = self.buffer[:self.cursor] + self.buffer[end:]
         elif key in ("HOME", "CTRL_A"):
             self.cursor = 0
         elif key in ("END", "CTRL_E"):
@@ -257,6 +298,146 @@ class LineEditor:
         return None
 
 
+    def _feed_normal(self, key: str) -> str | None:
+        """Vi normal mode: motions, operators, back to insert."""
+        if key in ("UP", "DOWN", "CTRL_P", "CTRL_N", "j", "k"):
+            step = -1 if key in ("UP", "CTRL_P", "k") else 1
+            if self.menu:
+                self.menu_idx = (self.menu_idx + step) % len(self.menu)
+            elif self.history:
+                if self._hist_idx is None:
+                    self._hist_idx = len(self.history)
+                self._hist_idx = max(0, min(len(self.history),
+                                            self._hist_idx + step))
+                self.buffer = (self.history[self._hist_idx]
+                               if self._hist_idx < len(self.history) else "")
+                self.cursor = max(0, len(self.buffer) - 1)
+            return None
+        if self._pending:
+            operator, self._pending = self._pending, ""
+            if key == operator:  # dd / cc
+                self._undo.append((self.buffer, self.cursor))
+                self.buffer, self.cursor = "", 0
+                if operator == "c":
+                    self.mode = "insert"
+            return None
+        if key in ("d", "c"):
+            self._pending = key
+        elif key == "h":
+            self.cursor = max(0, self.cursor - 1)
+        elif key == "l":
+            self.cursor = min(max(len(self.buffer) - 1, 0),
+                              self.cursor + 1)
+        elif key == "b":
+            self.cursor = len(re.sub(r"\S+\s*$", "",
+                                     self.buffer[:self.cursor]))
+        elif key == "w":
+            match = re.match(r"\S*\s+", self.buffer[self.cursor:])
+            self.cursor = min(max(len(self.buffer) - 1, 0),
+                              self.cursor + (len(match.group(0))
+                                             if match else 0))
+        elif key == "e":
+            match = re.match(r".*?\S(?=\s|$)", self.buffer[self.cursor + 1:])
+            self.cursor = min(max(len(self.buffer) - 1, 0),
+                              self.cursor + 1
+                              + (len(match.group(0)) - 1 if match else 0))
+        elif key in ("0", "^"):
+            self.cursor = 0
+        elif key == "$":
+            self.cursor = max(0, len(self.buffer) - 1)
+        elif key == "x" and self.buffer:
+            self._undo.append((self.buffer, self.cursor))
+            self.buffer = (self.buffer[:self.cursor]
+                           + self.buffer[self.cursor + 1:])
+            self.cursor = min(self.cursor, max(len(self.buffer) - 1, 0))
+        elif key == "D":
+            self._undo.append((self.buffer, self.cursor))
+            self.buffer = self.buffer[:self.cursor]
+            self.cursor = max(0, len(self.buffer) - 1)
+        elif key == "u" and self._undo:
+            self.buffer, self.cursor = self._undo.pop()
+        elif key == "i":
+            self.mode = "insert"
+        elif key == "a":
+            self.mode = "insert"
+            self.cursor = min(len(self.buffer), self.cursor + 1)
+        elif key == "A":
+            self.mode = "insert"
+            self.cursor = len(self.buffer)
+        elif key == "I":
+            self.mode = "insert"
+            self.cursor = 0
+        elif key == "TAB":
+            self._accept_menu()
+        self._refresh_menu() if self.mode == "insert" else None
+        return None
+
+
+# -- readline config + history ----------------------------------------------
+def readline_settings(cfg: Config) -> tuple[str, Path, int]:
+    """(editing_mode, history_file, history_size) from readline config.
+
+    Reads $INPUTRC or ~/.inputrc through the readline library and
+    honours `set editing-mode vi|emacs` and `set history-size N`;
+    aia config [shell] editing_mode/history_file and the vi default
+    apply when inputrc is silent.
+    """
+    mode, size = cfg.editing_mode, 1000
+    inputrc = Path(os.environ.get("INPUTRC", "~/.inputrc")).expanduser()
+    try:
+        import readline
+        if inputrc.is_file():
+            readline.read_init_file(str(inputrc))
+    except (ImportError, OSError):
+        pass
+    if inputrc.is_file():
+        for line in inputrc.read_text(encoding="utf-8",
+                                      errors="replace").splitlines():
+            match = re.match(r"\s*set\s+editing-mode\s+(vi|emacs)", line)
+            if match:
+                mode = match.group(1)
+            match = re.match(r"\s*set\s+history-size\s+(\d+)", line)
+            if match:
+                size = int(match.group(1))
+    history = cfg.history_file or (
+        Path.home() / ".local" / "share" / "aia" / "history")
+    return mode, history, size
+
+
+def load_history(path: Path, size: int) -> list[str]:
+    """Bash-like history via readline: read file, cap at size."""
+    try:
+        import readline
+        readline.set_history_length(size)
+        if path.is_file():
+            readline.read_history_file(str(path))
+        return [readline.get_history_item(i + 1)
+                for i in range(readline.get_current_history_length())]
+    except (ImportError, OSError):
+        if path.is_file():
+            return path.read_text(encoding="utf-8",
+                                  errors="replace").splitlines()[-size:]
+        return []
+
+
+def append_history(path: Path, line: str) -> None:
+    """Append one entry immediately, like bash histappend."""
+    if not line.strip():
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        import readline
+        readline.add_history(line)
+        readline.append_history_file(1, str(path))
+    except (ImportError, OSError):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            pass
+
+
 # -- shell ------------------------------------------------------------------
 class Shell:
     def __init__(self, cfg: Config, out: Output, session: Session,
@@ -270,7 +451,10 @@ class Shell:
         self.backend = backend
         self.cwd = cwd or Path.cwd()
         self.dry_run = False
-        self.editor = LineEditor(cwd=self.cwd)
+        mode, self.history_file, size = readline_settings(cfg)
+        cfg.editing_mode = mode
+        self.editor = LineEditor(cwd=self.cwd, editing_mode=mode)
+        self.editor.history = load_history(self.history_file, size)
 
     # display ------------------------------------------------------------
     def status_lines(self) -> list[str]:
@@ -281,7 +465,9 @@ class Shell:
              f"verbose: {str(cfg.verbose).lower()}  "
              f"auto-approve: {str(cfg.auto_approve).lower()}  "
              f"dry-run: {str(self.dry_run).lower()}"),
-            f"session: {self.session.id}",
+            (f"session: {self.session.id}  "
+             f"editing-mode: {self.cfg.editing_mode}  "
+             f"max-steps: {self.cfg.max_steps}"),
             f"vaults: {cfg.existing_vaults or 'none'}",
         ]
 
@@ -304,6 +490,7 @@ class Shell:
         line = line.strip()
         if not line:
             return True
+        append_history(self.history_file, line)
         if line.startswith("/"):
             return self._slash(line)
         prompt, targets, errors = expand_at_refs(line, self.cfg,
@@ -362,6 +549,20 @@ class Shell:
             elif command == "/dry-run":
                 self.dry_run = self._toggle("dry-run", self.dry_run,
                                             args[0] if args else None)
+            elif command == "/mode":
+                if args and args[0].lower() in ("vi", "vim", "emacs"):
+                    cfg.editing_mode = ("emacs" if args[0].lower() == "emacs"
+                                        else "vi")
+                    self.editor.editing_mode = cfg.editing_mode
+                    self.editor.mode = "insert"
+                out.line(f"editing-mode: {cfg.editing_mode}")
+            elif command == "/steps":
+                if args:
+                    cfg.max_steps = max(1, int(args[0]))
+                out.line(f"max-steps: {cfg.max_steps}")
+            elif command == "/history":
+                for i, entry in enumerate(self.editor.history[-20:], 1):
+                    out.line(f"{i:4}  {entry}")
             elif command == "/session":
                 out.line(f"session: {self.session.id} "
                          f"(resume with --resume {self.session.id})")
@@ -392,7 +593,13 @@ class Shell:
         return 0
 
     def _prompt(self) -> str:
+        if self.cfg.editing_mode == "vi" and self.editor.mode == "normal":
+            return self.out.paint("aia [N]> ", BOLD, CYAN)
         return self.out.paint("aia> ", BOLD, MAGENTA)
+
+    def _prompt_width(self) -> int:
+        return 9 if (self.cfg.editing_mode == "vi"
+                     and self.editor.mode == "normal") else 5
 
     def _render(self, menu_lines: int) -> int:
         editor, out = self.editor, self.out
@@ -411,9 +618,8 @@ class Shell:
             shown += 1
         if shown:
             sys.stdout.write(f"\033[{shown}A")
-        # Prompt is 5 visible chars ("aia> ").
-        sys.stdout.write("\r" + (f"\033[{5 + editor.cursor}C"
-                                 if editor.cursor else "\033[5C"))
+        width = self._prompt_width()
+        sys.stdout.write(f"\r\033[{width + editor.cursor}C")
         sys.stdout.flush()
         return min(len(editor.menu), 8)
 
@@ -460,6 +666,10 @@ class Shell:
             if not ready:
                 return "ESC"
             seq = os.read(sys.stdin.fileno(), 2).decode("utf-8", "replace")
+            if seq and seq[0] not in "[O":
+                # Alt+key: ESC followed by the key itself.
+                return {"b": "ALT_B", "f": "ALT_F", "d": "ALT_D",
+                        "\x7f": "CTRL_W"}.get(seq[0], "ESC")
             named = {"[A": "UP", "[B": "DOWN", "[C": "RIGHT", "[D": "LEFT",
                      "[H": "HOME", "[F": "END", "[Z": "SHIFT_TAB"}
             if seq in named:
@@ -470,6 +680,7 @@ class Shell:
             return "ESC"
         return {"\r": "ENTER", "\n": "ENTER", "\t": "TAB",
                 "\x7f": "BACKSPACE", "\x08": "BACKSPACE",
-                "\x01": "CTRL_A", "\x03": "CTRL_C", "\x04": "CTRL_D",
-                "\x05": "CTRL_E", "\x0b": "CTRL_K", "\x15": "CTRL_U",
-                "\x17": "CTRL_W"}.get(char, char)
+                "\x01": "CTRL_A", "\x02": "CTRL_B", "\x03": "CTRL_C",
+                "\x04": "CTRL_D", "\x05": "CTRL_E", "\x06": "CTRL_F",
+                "\x0b": "CTRL_K", "\x0e": "CTRL_N", "\x10": "CTRL_P",
+                "\x15": "CTRL_U", "\x17": "CTRL_W"}.get(char, char)

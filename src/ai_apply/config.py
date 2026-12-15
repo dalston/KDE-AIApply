@@ -60,6 +60,9 @@ class Config:
     debug: bool = False
     think: bool = False  # passed to the model harness (Ollama "think")
     auto_approve: bool = False  # --auto-approve: skip the y/n/e/s gate
+    max_steps: int = 5  # agent loop: plan/execute/observe rounds
+    editing_mode: str = "vi"  # shell: "vi" (default) or "emacs"
+    history_file: Path | None = None  # shell history (readline format)
     permissions: dict[str, bool] = field(default_factory=lambda: dict(DEFAULT_PERMISSIONS))
     plugin_overrides: dict[str, dict[str, bool]] = field(default_factory=dict)
     allowed_roots: list[Path] = field(default_factory=lambda: [Path.home()])
@@ -143,6 +146,13 @@ def load_config(path: str | Path | None = None) -> Config:
     routing = data.get("routing", {})
     cfg.specialist_backend = str(routing.get("specialist_backend", ""))
     cfg.specialist_model = str(routing.get("specialist_model", ""))
+    agent = data.get("agent", {})
+    cfg.max_steps = max(1, int(agent.get("max_steps", 5)))
+    shell = data.get("shell", {})
+    mode = str(shell.get("editing_mode", "vi")).lower()
+    cfg.editing_mode = "emacs" if mode.startswith("e") else "vi"
+    if shell.get("history_file"):
+        cfg.history_file = Path(str(shell["history_file"])).expanduser()
     # Env overrides win over file.
     if os.environ.get("AIA_VERBOSE") in ("1", "true", "yes"):
         cfg.verbose = True
@@ -152,4 +162,6 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.think = parse_bool(os.environ["AIA_THINK"])
     if model := os.environ.get("AIA_MODEL"):
         cfg.model = model
+    if os.environ.get("AIA_MAX_STEPS"):
+        cfg.max_steps = max(1, int(os.environ["AIA_MAX_STEPS"]))
     return cfg

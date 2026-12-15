@@ -39,8 +39,21 @@ Planned, not built: daemon, GUI, Plasmoid, Dolphin menu — see `ROADMAP.md`.
   `/auto-approve`, `/dry-run`, `/status`, `/help`, `/exit`) and run
   plugins (`/notes`, `/clip`, `/getent`, `/export`, `/doctor`);
   `@{filename}` attaches a file as context/target with a neovim-style
-  inline completion menu (type `@`, Tab/arrows move, Enter accepts,
-  Esc closes). `/` opens the same menu for commands
+  inline completion menu (type `@`, Tab accepts the selected item,
+  Ctrl-N/Ctrl-P or arrows move, Enter accepts/submits, Esc closes).
+  `/` opens the same menu for commands. Readline editing: vi mode by
+  default (Esc = normal mode, prompt shows `[N]`), emacs selectable
+  (`/mode`, `[shell] editing_mode`, or `set editing-mode` in
+  ~/.inputrc, which also sets history-size); bash-like appended
+  history at ~/.local/share/aia/history (`/history`)
+- Write-file prompts generate content, not shell: `write an hledger
+  .rules file for importing the @100.csv bank export` samples the CSV,
+  shows the generated file, gates it, writes `100.rules` atomically
+  (overwrite shown plainly on the card)
+- Multi-step agent loop: plan -> gate -> execute -> observe output ->
+  next step, until the model says done (`--max-steps`, `/steps`,
+  default 5). Failed steps are fed back for a corrected attempt;
+  malformed JSON gets one repair retry
 - Session store with named working sets (`@last`, `@set1`) for
   multi-turn inspect-then-act
 - Notes: `aia notes search <query>` (ranked, `#tag` terms work),

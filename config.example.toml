@@ -68,3 +68,10 @@ preferred = "wayland"
 [daemon]
 # Slice 3 (planned). No daemon is built in Slice 1+2.
 enabled = false
+
+[agent]
+max_steps = 5  # plan/execute/observe rounds (--max-steps, /steps)
+
+[shell]
+editing_mode = "vi"  # vi (default) or emacs; ~/.inputrc set editing-mode wins
+# history_file = "~/.local/share/aia/history"

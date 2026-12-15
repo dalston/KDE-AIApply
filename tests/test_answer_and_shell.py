@@ -85,12 +85,12 @@ def test_editor_menu_navigation_and_history(tmp_path):
     editor = LineEditor(cwd=tmp_path)
     editor.feed("/")
     assert len(editor.menu) > 3
-    editor.feed("TAB")
+    editor.feed("CTRL_N")
     assert editor.menu_idx == 1
-    editor.feed("SHIFT_TAB")
+    editor.feed("CTRL_P")
     assert editor.menu_idx == 0
-    editor.feed("ESC")
-    assert editor.menu == []
+    editor.feed("TAB")  # Tab accepts the selected item
+    assert editor.buffer == "/help "
     editor.feed("CTRL_U")
     for char in "hello":
         editor.feed(char)

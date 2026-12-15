@@ -118,9 +118,10 @@ def run_plan(plan: Plan, cfg: Config, out: Output,
         return 0
     out.verbose_line(f"executing {plan.kind}: {plan.command}")
     if plan.kind == "oneliner":
-        return _run_shell(plan.command, cfg, out)
+        code, plan.output = _run_shell(plan.command, cfg, out)
+        return code
     if plan.kind == "script" and plan.script_path:
-        code = _run_shell(str(plan.script_path), cfg, out)
+        code, plan.output = _run_shell(str(plan.script_path), cfg, out)
         _cleanup(plan, cfg, out, failed=code != 0)
         return code
     out.error(f"plan kind {plan.kind!r} needs the LLM planner; "
@@ -128,16 +129,25 @@ def run_plan(plan: Plan, cfg: Config, out: Output,
     return 2
 
 
-def _run_shell(command: str, cfg: Config, out: Output) -> int:
+def _run_shell(command: str, cfg: Config, out: Output) -> tuple[int, str]:
+    """Run, echo output live, and return (exit code, captured output)
+    so the agent loop can feed the observation back to the model."""
     try:
-        proc = subprocess.run(["bash", "-c", command], timeout=cfg.timeout_seconds)
-        return proc.returncode
-    except subprocess.TimeoutExpired:
+        proc = subprocess.run(["bash", "-c", command],
+                              timeout=cfg.timeout_seconds,
+                              capture_output=True, text=True)
+        if proc.stdout:
+            sys.stdout.write(proc.stdout)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        return proc.returncode, (proc.stdout + proc.stderr)[-4000:]
+    except subprocess.TimeoutExpired as exc:
         out.error(f"command timed out after {cfg.timeout_seconds}s")
-        return 124
+        partial = (exc.stdout or b"") + (exc.stderr or b"")
+        return 124, partial.decode("utf-8", "replace")[-4000:]
     except OSError as exc:
         out.error(f"failed to run command: {exc}")
-        return 1
+        return 1, str(exc)
 
 
 def _cleanup(plan: Plan, cfg: Config, out: Output, failed: bool) -> None:
