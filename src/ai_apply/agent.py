@@ -3,15 +3,19 @@
 Flow: resolve targets -> router picks backend -> planner proposes a plan
 (one-liner or temp script) -> executor gates and runs it. Local-only
 tasks (list / find / search / count) run without the LLM, so they work
-when Ollama is not running. Everything else asks the routed backend for
-a JSON plan, validated by ``planner.plan_from_llm``; a malformed or
-non-executable reply is reported, never executed. Notes context from
-the knowledge_notes plugin is offered only to the local backend --
+when Ollama is not running. Read-only prompts (summarize / explain /
+what / how ...) are answered in prose from note/file context and never
+become executable plans. Everything else asks the routed backend for
+a JSON plan, validated by ``planner.plan_from_llm`` and
+``planner.validate_intent``; a malformed, non-executable, or
+intent-mismatched reply is reported, never executed. Notes context
+from the knowledge_notes plugin is offered only to the local backend --
 vault contents never leave the workstation for a remote model.
 """
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -21,7 +25,7 @@ from .executor import run_plan
 from .llm.base import ModelNotFoundError, OllamaUnavailable
 from .llm.stubs import load_backend
 from .output import Metrics, Output
-from .planner import MULTI_STEP, plan, plan_from_llm
+from .planner import MULTI_STEP, READ_ONLY, plan, plan_from_llm, validate_intent
 from .plugins.filesystem import FilesystemPlugin
 from .plugins.knowledge_notes import KnowledgeNotesPlugin
 from .router import route, route_local_only
@@ -37,8 +41,10 @@ SYSTEM_PROMPT = (
     '{"kind": "script", "script_kind": "bash"|"python", '
     '"source": "<full script source>", "summary": "<one line>"}\n'
     "Rules: touch only the given targets; quote every path; never "
-    "propose rm -rf (use `gio trash` for deletions); scripts must be "
-    "idempotent, fail loudly, and print a short summary of what changed.")
+    "propose rm -rf (use `gio trash` for deletions); never delete, "
+    "rename, or overwrite anything unless the task explicitly asks; "
+    "scripts must be idempotent, fail loudly, and print a short "
+    "summary of what changed.")
 
 
 def _notes_context(prompt: str, cfg: Config, backend_name: str,
@@ -54,6 +60,106 @@ def _notes_context(prompt: str, cfg: Config, backend_name: str,
         out.verbose_line("notes context: vault excerpts included (local only)")
         return f"\n--- notes context (cite filenames) ---\n{block}\n"
     return ""
+
+
+_TEXT_SUFFIXES = {".md", ".markdown", ".txt", ".text", ".org", ".rst"}
+_STOPWORDS = {"summarize", "summarise", "summary", "explain", "describe",
+              "review", "analyse", "analyze", "compare", "what", "why",
+              "how", "who", "when", "where", "which", "tell", "give",
+              "outline", "overview", "notes", "note", "my", "the", "a",
+              "an", "on", "about", "of", "in", "me", "please"}
+
+
+def _keywords(prompt: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9_-]+", prompt.lower())
+            if w not in _STOPWORDS and len(w) > 2]
+
+
+def _answer_context(prompt: str, targets: list[Path], cfg: Config,
+                    backend_name: str, out: Output,
+                    max_chars: int = 6000) -> str:
+    """Excerpts for an answer: explicit files, keyword-matched files
+    under target dirs, and (local backend only) vault notes."""
+    blocks: list[str] = []
+    used = 0
+
+    def add(name: str, text: str) -> None:
+        nonlocal used
+        block = f"[{name}]\n{text.strip()}"
+        if used + len(block) > max_chars:
+            block = block[:max(max_chars - used, 0)]
+        if block.strip():
+            blocks.append(block)
+            used += len(block) + 2
+
+    keywords = _keywords(prompt)
+    for target in targets:
+        if used >= max_chars:
+            break
+        if target.is_file() and target.suffix.lower() in _TEXT_SUFFIXES:
+            try:
+                add(target.name, target.read_text(
+                    encoding="utf-8", errors="replace")[:3000])
+            except OSError:
+                continue
+        elif target.is_dir():
+            scored = []
+            for path in target.rglob("*"):
+                if not path.is_file() or path.suffix.lower() not in _TEXT_SUFFIXES:
+                    continue
+                if any(part.startswith(".") for part in path.parts):
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                score = sum(3 for k in keywords if k in path.name.lower())
+                score += sum(min(text.lower().count(k), 5) for k in keywords)
+                if score or not keywords:
+                    scored.append((score, path, text))
+            for _score, path, text in sorted(
+                    scored, key=lambda item: -item[0])[:5]:
+                if used >= max_chars:
+                    break
+                add(path.name, text[:2000])
+    notes = _notes_context(prompt, cfg, backend_name, out)
+    if notes and used < max_chars:
+        add("notes", notes[:max_chars - used])
+    return "\n\n".join(blocks)
+
+
+def _answer(prompt: str, targets: list[Path], cfg: Config, out: Output,
+            route_info, backend: Any | None, metrics: Metrics) -> Metrics:
+    """Read-only prompt: answer in prose from context, execute nothing."""
+    context = _answer_context(prompt, targets, cfg, route_info.backend, out)
+    wants_notes = bool(re.search(r"\b(notes?|vault)\b", prompt, re.IGNORECASE))
+    if wants_notes and not context:
+        out.error("no matching notes found for that request; "
+                  "nothing summarized")
+        metrics.failed += 1
+        out.summary(metrics)
+        return metrics
+    backend = backend or load_backend(route_info.backend, cfg)
+    try:
+        reply = backend.generate(
+            "You are aia, a local workstation assistant. Answer the "
+            "request directly and concisely. Use only the context "
+            "below when it is provided, cite filenames like [name.md], "
+            "and say plainly if the context does not cover something. "
+            "Do not propose commands.\n"
+            f"\n--- context ---\n{context or '(none)'}\n"
+            f"\nRequest: {prompt}",
+            model=route_info.model, think=cfg.think)
+    except (OllamaUnavailable, ModelNotFoundError) as exc:
+        out.error(str(exc))
+        metrics.failed += 1
+        out.summary(metrics)
+        return metrics
+    out.event("answer", text=reply.strip())
+    out.line(reply.strip())
+    metrics.applied = 1
+    out.summary(metrics)
+    return metrics
 
 
 def _ask_llm(prompt: str, targets: list[Path], cfg: Config, out: Output,
@@ -79,7 +185,7 @@ def _ask_llm(prompt: str, targets: list[Path], cfg: Config, out: Output,
         f"\nTask: {prompt}",
         model=route_info.model, think=cfg.think)
     data = json.loads(reply[reply.index("{"):reply.rindex("}") + 1])
-    return plan_from_llm(data, targets)
+    return validate_intent(prompt, plan_from_llm(data, targets))
 
 
 def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
@@ -121,6 +227,11 @@ def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
                      f" ({route_info.reason})")
     out.event("plan", backend=route_info.backend, model=route_info.model,
               think=cfg.think, auto_approve=cfg.auto_approve)
+    if READ_ONLY.search(prompt):
+        out.verbose_line("read-only request: answering from context, "
+                         "no plan will be executed")
+        return _answer(prompt, targets, cfg, out, route_info, backend,
+                       metrics)
     planned = plan(prompt, targets, cfg)
     metrics.planned += 1
     if planned.kind == "tool" and planned.command == prompt.strip():

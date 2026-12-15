@@ -29,6 +29,18 @@ Planned, not built: daemon, GUI, Plasmoid, Dolphin menu — see `ROADMAP.md`.
 - `--think[=true|false]`: passed to the model harness (Ollama `think`),
   default `false`; also `[llm] think` in config or `AIA_THINK`.
   Bare `--think` means true -- put it after the prompt or use `--think=true`
+- Read-only prompts answer, never execute: `aia "summarize my notes
+  on ansible" ~/Documents/notes` gathers matching note excerpts and
+  replies in prose citing filenames. An intent guard also refuses
+  destructive plans the prompt never asked for, so `--auto-approve`
+  cannot turn a benign request into a deletion
+- Shell (default with no prompt, or `aia shell`): `/` commands to
+  configure the session (`/model`, `/think`, `/verbose`,
+  `/auto-approve`, `/dry-run`, `/status`, `/help`, `/exit`) and run
+  plugins (`/notes`, `/clip`, `/getent`, `/export`, `/doctor`);
+  `@{filename}` attaches a file as context/target with a neovim-style
+  inline completion menu (type `@`, Tab/arrows move, Enter accepts,
+  Esc closes). `/` opens the same menu for commands
 - Session store with named working sets (`@last`, `@set1`) for
   multi-turn inspect-then-act
 - Notes: `aia notes search <query>` (ranked, `#tag` terms work),

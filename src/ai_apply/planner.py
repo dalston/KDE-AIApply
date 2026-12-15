@@ -24,10 +24,26 @@ from .config import Config
 
 MULTI_STEP = re.compile(
     r"\b(rename all|bulk|batch|every file|all files|for each|loop|"
-    r"convert all|replace .* in .* files)\b", re.I)
+    r"convert all|replace .* in .* files)\b", re.IGNORECASE)
 DESTRUCTIVE = re.compile(
     r"\b(rm\s+-rf?|rm\s+.*\*|chmod|chown|mv\s+.*\s+\S+|dd\s|mkfs|>\s*/dev|"
-    r"shutil\.rmtree|os\.remove|os\.unlink|Path\([^)]*\)\.unlink)\b")
+    r"gio\s+trash|shutil\.rmtree|os\.remove|os\.unlink|"
+    r"Path\([^)]*\)\.unlink)\b")
+MUTATING = re.compile(
+    r"\b(rm|mv|cp|mkdir|touch|tee|chmod|chown|ln|install|truncate)\b|"
+    r"gio\s+trash|sed\s+-i|>>?\s*\S|shutil\.(move|copy|rmtree)|"
+    r"os\.(remove|unlink|rename|replace|mkdir)")
+# Prompts that ask for an answer, not an action. These never become
+# executable plans: the agent answers from context instead. (Dec 14,
+# 2026: "summarize my notes on ansible" was planned as `gio trash ...`
+# and auto-approved -- the failure this guard exists to prevent.)
+READ_ONLY = re.compile(
+    r"^\s*(summarise|summarize|summary|explain|describe|review|analyse|"
+    r"analyze|compare|what|why|how|who|when|where|which|tell me|"
+    r"give me|outline|overview)\b", re.IGNORECASE)
+DESTRUCTIVE_VERBS = re.compile(
+    r"\b(delete|trash|remove|erase|wipe|rename|move|chmod|chown|"
+    r"overwrite|replace|convert|clean ?up|purge|archive)\b", re.IGNORECASE)
 _MAX_SOURCE = 20_000  # chars; a plan script is reviewable or it is refused
 
 
@@ -141,6 +157,30 @@ def plan_from_llm(data: Any, targets: list[Path]) -> Plan:
                     summary=summary, requires_approval=True)
     raise ValueError(f"LLM plan kind {kind!r} is not executable "
                      "(expected 'oneliner' or 'script')")
+
+
+def validate_intent(prompt: str, planned: Plan) -> Plan:
+    """Refuse plans the prompt never asked for. Raises ValueError.
+
+    - Read-only prompts (summarize/explain/what/...) never execute a
+      mutating plan; the agent answers those from context instead.
+    - Destructive plans require a destructive verb in the prompt, so
+      --auto-approve can never turn a benign request into a deletion.
+    """
+    text = planned.command
+    if planned.script_path and planned.script_path.is_file():
+        text += "\n" + planned.script_path.read_text(
+            encoding="utf-8", errors="replace")
+    if READ_ONLY.search(prompt) and MUTATING.search(text):
+        raise ValueError(
+            "read-only request produced a mutating plan "
+            f"({planned.summary or planned.command}); refusing")
+    if planned.destructive and not DESTRUCTIVE_VERBS.search(prompt):
+        raise ValueError(
+            "destructive plan but the request never asked for deletion, "
+            f"renaming, or overwriting ({planned.summary or planned.command}); "
+            "refusing")
+    return planned
 
 
 def write_temp_script(source: str, kind: str) -> Path:

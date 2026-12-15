@@ -65,6 +65,15 @@ No job-application features, by design.
   `--think[=bool]` (default false, `[llm] think`/`AIA_THINK` too) is
   passed to the harness (Ollama `think` in generate/stream/chat, with a
   retry-without-think if a model rejects it). Tests: `tests/test_flags.py`
+- Answer mode + shell (Dec 14, 2026): read-only prompts
+  (summarize/explain/what/how...) answer in prose from note/file
+  context and never become plans; intent guard refuses destructive
+  plans without a destructive verb in the prompt (the
+  summarize->`gio trash` auto-approve failure). `aia` with no prompt
+  opens the shell: `/` config/plugin commands with inline menu,
+  `@{filename}` attachment with neovim-style completion menu
+  (raw-terminal editor, piped stdin falls back to plain lines).
+  Tests: `tests/test_answer_and_shell.py`
 
 ## Planned — Slice 3, rest (Daemon & State)
 - `daemon.py` (`aiad`, systemd `--user` unit, Unix socket / D-Bus /

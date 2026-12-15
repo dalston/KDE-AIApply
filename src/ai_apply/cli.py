@@ -1,7 +1,10 @@
 """Primary CLI (`aia`).
 
 Usage:
+    aia                                    # shell: / commands, @file menu
+    aia shell                              # same, explicit
     aia "list *.md" [targets...]
+    aia "summarize my notes on ansible" ~/Documents/notes  # answer, no plan
     aia "search TODO" --list-file targets.txt --group logs
     cat build.log | aia "extract failing targets"
     aia --resume <id> "delete the .bak ones from @last"
@@ -235,19 +238,20 @@ def _export(cfg: Config, out: Output, argv: list[str], force: bool) -> int:
     return 0
 
 
-def _repl(cfg: Config, out: Output, session, store: SessionStore) -> int:
-    out.info("aia repl: type a prompt, Ctrl-D / 'exit' to quit")
-    while True:
-        try:
-            prompt = input("aia> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            break
-        if prompt in ("exit", "quit"):
-            break
-        if prompt:
-            run_prompt(prompt, [], cfg, out, session)
-            store.save(session)
-    return 0
+def _shell(cfg: Config, out: Output, session, store: SessionStore) -> int:
+    """aia shell (default with no prompt): / commands + @file menu."""
+    from .shell import Shell
+    handlers = {
+        "notes": lambda argv: _notes(cfg, out, session, argv),
+        "clip": lambda argv: _clip(cfg, out, argv),
+        "getent": lambda argv: _getent(cfg, out, argv),
+        "whoami": lambda argv: _whoami(cfg, out),
+        "export": lambda argv: _export(
+            cfg, out, [a for a in argv if a != "--force"],
+            "--force" in argv),
+        "doctor": lambda argv: _doctor(cfg, out),
+    }
+    return Shell(cfg, out, session, store, handlers=handlers).run()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -269,6 +273,10 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"aia --think: {exc}", file=sys.stderr)
             return 2
+    if args.model:
+        cfg.model = args.model
+    if args.backend:
+        cfg.backend = args.backend
     out = Output(verbose=cfg.verbose, json_mode=args.json)
     out.verbose_line(f"think={str(cfg.think).lower()} "
                      f"auto_approve={str(cfg.auto_approve).lower()}")
@@ -318,8 +326,8 @@ def main(argv: list[str] | None = None) -> int:
             out.summary(metrics)
             store.save(session)
             return 0
-        if not args.prompt:
-            return _repl(cfg, out, session, store)
+        if not args.prompt or args.prompt == "shell":
+            return _shell(cfg, out, session, store)
         prompt = args.prompt
         targets = _resolve_all(args, cfg, session)
         if args.local:
