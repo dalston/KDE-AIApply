@@ -23,7 +23,7 @@ class Event:
                 "fields": self.fields, "ts": self.ts}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Event":
+    def from_dict(cls, data: dict[str, Any]) -> Event:
         return cls(kind=str(data.get("kind", "info")),
                    text=str(data.get("text", "")),
                    fields=dict(data.get("fields", {})),

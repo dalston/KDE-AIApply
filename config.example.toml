@@ -10,6 +10,7 @@ keep_alive = "5m"
 context_size = 8192
 timeout_seconds = 120
 think = false  # passed to the harness (Ollama "think"); --think overrides
+stream = true  # stream answer/write tokens live; --no-stream / /stream
 
 [llm.remote_ollama]
 enabled = false

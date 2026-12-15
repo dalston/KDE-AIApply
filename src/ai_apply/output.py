@@ -48,10 +48,12 @@ class Metrics:
 
 class Output:
     def __init__(self, verbose: bool = False, json_mode: bool = False,
-                 color: bool | None = None, sink: Any | None = None):
+                 color: bool | None = None, sink: Any | None = None,
+                 quiet: bool = False):
         self.verbose = verbose
         self.json_mode = json_mode
         self.sink = sink  # lib.events.EventSink (daemon/GUI frontends)
+        self.quiet = quiet  # daemon: events only, no local printing
         if color is None:
             # --verbose asks for coloured output explicitly; otherwise
             # colour only on a real terminal. NO_COLOR always wins.
@@ -82,13 +84,13 @@ class Output:
     def token(self, chunk: str) -> None:
         """One streamed chunk: printed live, emitted for frontends."""
         self.emit("token", chunk)
-        if not self.json_mode:
+        if not self.json_mode and not self.quiet:
             sys.stdout.write(chunk)
             sys.stdout.flush()
 
     def line(self, text: str = "") -> None:
         self.emit("line", text)
-        if not self.json_mode:
+        if not self.json_mode and not self.quiet:
             print(text)
 
     def ok(self, text: str) -> None:
@@ -105,18 +107,23 @@ class Output:
 
     def error(self, text: str) -> None:
         self.event("error", message=text)
-        print(f"{self._badge('ERROR', RED)} {text}", file=sys.stderr)
+        if not self.quiet:
+            print(f"{self._badge('ERROR', RED)} {text}", file=sys.stderr)
 
     def verbose_line(self, text: str) -> None:
         if self.verbose:
             self.emit("verbose", text)
-            if not self.json_mode:
+            if not self.json_mode and not self.quiet:
                 print(self.paint(f"  {text}", CYAN))
 
     def approval_card(self, plan: Any, cwd: Path) -> None:
         self.event("approval_required", command=plan.command,
+                   summary=plan.summary, destructive=plan.destructive,
+                   cwd=str(cwd),
+                   script=(plan.script_path.read_text(encoding="utf-8")
+                           if plan.script_path else ""),
                    targets=[str(t) for t in plan.targets])
-        if self.json_mode:
+        if self.json_mode or self.quiet:
             return
         print(self.paint("About to do:", BOLD, MAGENTA) + f" {plan.summary}")
         print(f"  cwd: {cwd}")
@@ -134,7 +141,7 @@ class Output:
 
     def summary(self, metrics: Metrics) -> None:
         self.event("final_summary", **metrics.as_dict())
-        if self.json_mode:
+        if self.json_mode or self.quiet:
             return
         d = metrics.as_dict()
         print(self.paint("Summary:", BOLD, CYAN) + " "

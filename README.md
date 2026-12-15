@@ -93,6 +93,21 @@ aia --dry-run "rename all .txt files to .md" ~/aia-demo   # preview script
 aia "rename all .txt files to .md" ~/aia-demo             # approve y/n/e/s
 ```
 
+## Daemon (aiad)
+
+```bash
+aia daemon start          # or: aia daemon install-unit, then
+                          # systemctl --user enable --now aiad
+aia daemon status
+aia --daemon "summarize my notes on ansible" ~/Documents/notes
+aia daemon stop
+```
+
+One daemon, shared sessions/approvals/event stream for CLI, shell,
+and future GUI/Plasmoid/Dolphin frontends. Answers stream token by
+token (`--no-stream` to wait); follow-ups keep conversation context
+(`/context`, `/forget` in the shell). See ARCHITECTURE.md.
+
 ## Config
 Copy `config.example.toml` to `~/.config/aia/config.toml`.
 Env overrides: `AIA_VERBOSE`, `AIA_DEBUG`, `AIA_CONFIG`, `AIA_MODEL`, `AIA_THINK`.

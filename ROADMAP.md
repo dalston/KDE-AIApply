@@ -81,10 +81,20 @@ No job-application features, by design.
   agent loop with observations, done plans, failure repair, and one
   JSON repair retry. Tests: `tests/test_multistep_and_editor.py`
 
-## Planned — Slice 3, rest (Daemon & State)
-- `daemon.py` (`aiad`, systemd `--user` unit, Unix socket / D-Bus /
-  localhost HTTP-SSE, shared session state, approval queue, event stream)
-- Full `session_store.py` (daemon-shared, diffs, audit log)
+## Built (streaming + conversation + daemon, Dec 15, 2026)
+- Streaming answer/write tokens (`lib/streaming.py`, `[llm] stream`,
+  `--no-stream`, `/stream`); conversation context across turns and
+  `--resume` (`lib/conversation.py`, `/context`, `/forget`).
+- `lib/` libraries (events/streaming/conversation) + ARCHITECTURE.md
+  map for vibe coding: plugin/backend/frontend recipes, invariants.
+- `aiad` daemon (`daemon/` package): Unix socket JSON-lines protocol
+  v1 (ping/status/plugins/prompt/approval/shutdown), shared sessions
+  by id, plugin registry, approval gate answered by the frontend,
+  event stream, audit log, 0600 socket. `aia daemon
+  start|status|stop|install-unit`, `aia --daemon "prompt"`, `/daemon`,
+  `packaging/systemd/aiad.service`. Tests:
+  `tests/test_streaming_conversation_daemon.py`
+- Still open from Slice 3: D-Bus/HTTP-SSE transports, session diffs.
 
 ## Planned — Slice 4 (KDE Plasma 6 GUI, Dolphin & Plasmoid)
 - GUI (`aia --gui`, PySide6 — LGPL, free, no licence cost; PyQt6 is NOT

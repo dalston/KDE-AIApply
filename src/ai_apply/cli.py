@@ -83,6 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="force local-only, never call the LLM")
     p.add_argument("--force", action="store_true",
                    help="overwrite an existing export output")
+    p.add_argument("--daemon", action="store_true",
+                   help="run the prompt through aiad (shared session/"
+                        "approval service; start: aia daemon start)")
     p.add_argument("--no-stream", action="store_true",
                    help="wait for the full reply instead of streaming")
     p.add_argument("--max-steps", type=int, default=None, metavar="N",
@@ -297,6 +300,10 @@ def main(argv: list[str] | None = None) -> int:
     # consume approval answers (y/n) piped to the approval gate, and a
     # bare `sys.stdin.read()` would hang in a non-tty session with no EOF.
     try:
+        if args.prompt == "daemon":
+            from .daemon.cli import daemon_command
+            return daemon_command(args.targets[0] if args.targets
+                                  else "status")
         if args.prompt in ("doctor",) and not args.targets:
             return _doctor(cfg, out)
         if args.prompt == "notes":
@@ -339,6 +346,19 @@ def main(argv: list[str] | None = None) -> int:
             return _shell(cfg, out, session, store)
         prompt = args.prompt
         targets = _resolve_all(args, cfg, session)
+        if args.daemon:
+            from .daemon.client import DaemonClient, DaemonUnavailable
+            try:
+                return DaemonClient().prompt(
+                    prompt, targets, session_id=session.id, out=out,
+                    flags={"auto_approve": cfg.auto_approve,
+                           "dry_run": args.dry_run, "think": cfg.think,
+                           "stream": cfg.stream,
+                           "max_steps": cfg.max_steps,
+                           "verbose": cfg.verbose})
+            except DaemonUnavailable as exc:
+                out.error(str(exc))
+                return 1
         if args.local:
             planned = plan(prompt, targets, cfg)
             code = run_plan(planned, cfg, out, dry_run=args.dry_run)

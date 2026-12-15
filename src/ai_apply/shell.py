@@ -55,6 +55,7 @@ SLASH_COMMANDS: dict[str, str] = {
     "/stream": "/stream [true|false] -- stream tokens as they arrive",
     "/context": "show conversation context carried into prompts",
     "/forget": "clear conversation context (history file untouched)",
+    "/daemon": "/daemon [status|start|stop] -- aiad shared service",
     "/clear": "clear the screen",
     "/exit": "leave the shell",
     "/quit": "leave the shell",
@@ -575,6 +576,9 @@ class Shell:
                 self.session.turns.clear()
                 self.store.save(self.session)
                 out.line("conversation context cleared")
+            elif command == "/daemon":
+                from .daemon.cli import daemon_command
+                daemon_command(args[0] if args else "status")
             elif command == "/history":
                 for i, entry in enumerate(self.editor.history[-20:], 1):
                     out.line(f"{i:4}  {entry}")

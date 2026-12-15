@@ -63,7 +63,13 @@ class SessionStore:
             try:
                 return self.load(session_id)
             except FileNotFoundError:
-                pass
+                # Honour the requested id: daemon frontends share a
+                # conversation by naming it.
+                session = Session(
+                    id=session_id,
+                    created=datetime.now(timezone.utc).isoformat())
+                self.save(session)
+                return session
         return self.create()
 
     def save(self, session: Session) -> None:

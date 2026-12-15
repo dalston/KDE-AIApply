@@ -28,6 +28,7 @@ rich = ["rich>=13"]
 
 [project.scripts]
 aia = "ai_apply.cli:main"
+aiad = "ai_apply.daemon.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
