@@ -409,10 +409,11 @@ def load_history(path: Path, size: int) -> list[str]:
     try:
         import readline
         readline.set_history_length(size)
+        readline.clear_history()  # global list: start from the file
         if path.is_file():
             readline.read_history_file(str(path))
-        return [readline.get_history_item(i + 1)
-                for i in range(readline.get_current_history_length())]
+        return [item for i in range(readline.get_current_history_length())
+                if (item := readline.get_history_item(i + 1))]
     except (ImportError, OSError):
         if path.is_file():
             return path.read_text(encoding="utf-8",
