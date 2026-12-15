@@ -128,4 +128,5 @@ def test_clipboard_unavailable_names_the_fix():
 
 def test_registry_includes_both_plugins():
     assert default_registry().names() == [
-        "filesystem", "knowledge_notes", "plasma_clipboard"]
+        "doc_exporter", "filesystem", "getent", "knowledge_notes",
+        "plasma_clipboard"]

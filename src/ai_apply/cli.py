@@ -10,6 +10,9 @@ Usage:
     aia notes search <query...>            # vaults/notes, no LLM needed
     aia notes read <path> | tags | backlinks <title...> | context <query...>
     aia clip get | set [text...] | status  # Plasma clipboard (Wayland first)
+    aia getent <database> [key]            # passwd|group|hosts|services|...
+    aia whoami                             # current user + groups
+    aia export <input> <output> [--force]  # md|txt|html native, pdf|odt|docx via pandoc
     aia doctor                             # environment checks
     aia --gui                              # planned Slice 4, not built yet
 
@@ -31,7 +34,9 @@ from .llm.base import ModelNotFoundError, OllamaUnavailable
 from .llm.ollama_local import OllamaLocalBackend
 from .output import Metrics, Output
 from .planner import plan
+from .plugins.doc_exporter import DocExporterPlugin
 from .plugins.filesystem import FilesystemPlugin
+from .plugins.getent import GetentPlugin
 from .plugins.knowledge_notes import KnowledgeNotesPlugin
 from .plugins.plasma_clipboard import ClipboardUnavailable, PlasmaClipboardPlugin
 from .session_store import SessionStore
@@ -60,6 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", help="config file path")
     p.add_argument("--local", action="store_true",
                    help="force local-only, never call the LLM")
+    p.add_argument("--force", action="store_true",
+                   help="overwrite an existing export output")
     return p
 
 
@@ -89,7 +96,10 @@ def _doctor(cfg: Config, out: Output) -> int:
               ("ripgrep", shutil.which("rg") or "missing (Python fallback used)"),
               ("gio trash", shutil.which("gio") or "missing"),
               ("wl-copy (Wayland)", shutil.which("wl-copy") or "missing"),
-              ("wl-paste (Wayland)", shutil.which("wl-paste") or "missing")]
+              ("wl-paste (Wayland)", shutil.which("wl-paste") or "missing"),
+              ("getent", shutil.which("getent") or "missing"),
+              ("pandoc (pdf/odt/docx export)",
+               shutil.which("pandoc") or "missing (md/txt/html still work)")]
     for name, value in checks:
         out.line(f"{name}: {value}")
     try:
@@ -175,6 +185,43 @@ def _clip(cfg: Config, out: Output, argv: list[str]) -> int:
     raise ValueError(f"unknown clip action: {action!r} (get|set|status)")
 
 
+def _format_entry(entry: dict) -> str:
+    return "  ".join(f"{k}={','.join(map(str, v)) if isinstance(v, list) else v}"
+                     for k, v in entry.items())
+
+
+def _getent(cfg: Config, out: Output, argv: list[str]) -> int:
+    if not argv:
+        raise ValueError("usage: aia getent passwd|group|hosts|services|"
+                         "protocols|networks [key]")
+    entries = GetentPlugin().lookup(cfg, argv[0], argv[1] if len(argv) > 1 else None)
+    if not entries:
+        out.warn(f"no {argv[0]} entry for {argv[1]!r}")
+        return 1
+    for entry in entries:
+        out.event("getent_entry", database=argv[0], **entry)
+        out.line(_format_entry(entry))
+    return 0
+
+
+def _whoami(cfg: Config, out: Output) -> int:
+    entry = GetentPlugin().whoami(cfg)
+    out.event("whoami", **entry)
+    out.line(_format_entry(entry))
+    return 0
+
+
+def _export(cfg: Config, out: Output, argv: list[str], force: bool) -> int:
+    if len(argv) != 2:
+        raise ValueError("usage: aia export <input> <output.md|.txt|.html|"
+                         ".pdf|.odt|.docx> [--force]")
+    result = DocExporterPlugin().export(cfg, argv[0], argv[1], overwrite=force)
+    out.event("export", **result)
+    out.ok(f"exported {result['format']}: {result['output']} "
+           f"({result['bytes']} bytes)")
+    return 0
+
+
 def _repl(cfg: Config, out: Output, session, store: SessionStore) -> int:
     out.info("aia repl: type a prompt, Ctrl-D / 'exit' to quit")
     while True:
@@ -218,6 +265,12 @@ def main(argv: list[str] | None = None) -> int:
             return code
         if args.prompt == "clip":
             return _clip(cfg, out, args.targets)
+        if args.prompt == "getent":
+            return _getent(cfg, out, args.targets)
+        if args.prompt == "whoami" and not args.targets:
+            return _whoami(cfg, out)
+        if args.prompt == "export":
+            return _export(cfg, out, args.targets, args.force)
         if args.prompt in ("list", "search") and args.targets:
             # Direct local subcommand form: aia search PATTERN targets...
             # --list-file / --group still apply to the target list.
@@ -257,10 +310,12 @@ def main(argv: list[str] | None = None) -> int:
                              model_override=args.model)
         store.save(session)
         return 3 if metrics.failed else 0
-    except (PermissionError, ValueError, FileNotFoundError) as exc:
+    except (PermissionError, ValueError, FileNotFoundError,
+            FileExistsError) as exc:
         out.error(str(exc))
         return 2
-    except (OllamaUnavailable, ModelNotFoundError, ClipboardUnavailable) as exc:
+    except (OllamaUnavailable, ModelNotFoundError, ClipboardUnavailable,
+            RuntimeError) as exc:
         out.error(str(exc))
         return 3
 

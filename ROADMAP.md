@@ -47,12 +47,23 @@ No job-application features, by design.
 - Tests: `tests/test_llm_script_plans.py` (fake backend; real Ollama
   script generation still needs a workstation check)
 
-## Planned — Slice 3, rest (Daemon, State & Extended Plugins)
+## Built (getent + doc_exporter plugins, Dec 14, 2026)
+- `plugins/getent.py`: structured NSS lookups (passwd, group, hosts,
+  services, protocols, networks) via the system `getent`, so SSSD/LDAP
+  sources count; `shadow`/`gshadow` refused outright. CLI:
+  `aia getent <database> [key]`, `aia whoami`.
+- `plugins/doc_exporter.py`: md/txt/html export with zero dependencies
+  (headings, lists, tables, code fences preserved, HTML escaped);
+  pdf/odt/docx via pandoc when installed, named install hint when not.
+  Atomic writes, no silent overwrite (`--force`), scope-checked paths.
+  CLI: `aia export <input> <output> [--force]`; `aia doctor` reports
+  getent/pandoc. No plugin stubs remain.
+- Tests: `tests/test_getent_and_exporter.py`
+
+## Planned — Slice 3, rest (Daemon & State)
 - `daemon.py` (`aiad`, systemd `--user` unit, Unix socket / D-Bus /
   localhost HTTP-SSE, shared session state, approval queue, event stream)
 - Full `session_store.py` (daemon-shared, diffs, audit log)
-- `plugins/getent.py`, `plugins/doc_exporter.py` (PDF/MD/ODT/DOCX/TXT)
-- Stubs for these plugins already exist in `src/ai_apply/plugins/`.
 
 ## Planned — Slice 4 (KDE Plasma 6 GUI, Dolphin & Plasmoid)
 - GUI (`aia --gui`, PySide6 — LGPL, free, no licence cost; PyQt6 is NOT

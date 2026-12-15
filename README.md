@@ -27,6 +27,10 @@ Planned, not built: daemon, GUI, Plasmoid, Dolphin menu — see `ROADMAP.md`.
   `aia notes read|tags|backlinks|context` over the configured vaults
 - Clipboard: `aia clip get|set|status` — Wayland `wl-copy`/`wl-paste`
   first, Klipper D-Bus next, X11 `xclip`/`xsel` only as fallback
+- System lookup: `aia getent passwd|group|hosts|services|protocols|networks [key]`,
+  `aia whoami` (structured output; shadow never exposed)
+- Export: `aia export <input> <output>` — md/txt/html with no deps,
+  pdf/odt/docx via pandoc when installed; `--force` to overwrite
 
 ## Workstation test (openSUSE Tumbleweed, Plasma 6, Wayland)
 ```bash
