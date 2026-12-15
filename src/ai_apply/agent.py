@@ -22,6 +22,8 @@ from typing import Any
 
 from .config import Config
 from .executor import run_plan
+from .lib.conversation import record_turn, render_context
+from .lib.streaming import stream_or_generate
 from .llm.base import ModelNotFoundError, OllamaUnavailable
 from .llm.stubs import load_backend
 from .output import Metrics, Output
@@ -138,7 +140,8 @@ def _answer_context(prompt: str, targets: list[Path], cfg: Config,
 
 
 def _answer(prompt: str, targets: list[Path], cfg: Config, out: Output,
-            route_info, backend: Any | None, metrics: Metrics) -> Metrics:
+            route_info, backend: Any | None, metrics: Metrics,
+            session: Session | None = None) -> Metrics:
     """Read-only prompt: answer in prose from context, execute nothing."""
     context = _answer_context(prompt, targets, cfg, route_info.backend, out)
     wants_notes = bool(re.search(r"\b(notes?|vault)\b", prompt, re.IGNORECASE))
@@ -149,23 +152,33 @@ def _answer(prompt: str, targets: list[Path], cfg: Config, out: Output,
         out.summary(metrics)
         return metrics
     backend = backend or load_backend(route_info.backend, cfg)
+    conversation = render_context(session) if session else ""
     try:
-        reply = backend.generate(
+        reply = stream_or_generate(
+            backend,
             "You are aia, a local workstation assistant. Answer the "
             "request directly and concisely. Use only the context "
             "below when it is provided, cite filenames like [name.md], "
             "and say plainly if the context does not cover something. "
             "Do not propose commands.\n"
+            f"{conversation}"
             f"\n--- context ---\n{context or '(none)'}\n"
             f"\nRequest: {prompt}",
-            model=route_info.model, think=cfg.think)
+            model=route_info.model, think=cfg.think,
+            enabled=cfg.stream and not out.json_mode,
+            on_chunk=out.token if cfg.stream and not out.json_mode else None)
     except (OllamaUnavailable, ModelNotFoundError) as exc:
         out.error(str(exc))
         metrics.failed += 1
         out.summary(metrics)
         return metrics
+    if cfg.stream and not out.json_mode:
+        out.line()  # newline after streamed tokens
+    else:
+        out.line(reply.strip())
     out.event("answer", text=reply.strip())
-    out.line(reply.strip())
+    if session is not None:
+        record_turn(session, prompt, reply.strip(), code=0)
     metrics.applied = 1
     out.summary(metrics)
     return metrics
@@ -191,7 +204,7 @@ def _parse_llm_json(reply: str) -> Any:
 
 def _ask_llm(prompt: str, targets: list[Path], cfg: Config, out: Output,
              route_info, backend: Any | None,
-             history: str = "") -> Plan:
+             history: str = "", session: Session | None = None) -> Plan:
     """LLM round-trip -> validated Plan, one repair retry on bad JSON.
 
     ``history`` carries prior steps' observations for multi-step work.
@@ -212,6 +225,7 @@ def _ask_llm(prompt: str, targets: list[Path], cfg: Config, out: Output,
             "Prefer a one-liner; use a script only if truly multi-step.")
     backend = backend or load_backend(route_info.backend, cfg)
     base = (f"{SYSTEM_PROMPT}\n{hint}\nTargets: {targets}"
+            f"{render_context(session) if session else ''}"
             f"{_notes_context(prompt, cfg, route_info.backend, out)}"
             f"\nTask: {prompt}")
     if history:
@@ -237,7 +251,8 @@ def _ask_llm(prompt: str, targets: list[Path], cfg: Config, out: Output,
 
 def _write_file(prompt: str, targets: list[Path], cfg: Config, out: Output,
                 route_info, backend: Any | None, metrics: Metrics,
-                dry_run: bool, input_fn) -> Metrics:
+                dry_run: bool, input_fn,
+                session: Session | None = None) -> Metrics:
     """'write a ... file' -> generate content, gate, write atomically.
 
     Output path: an explicit filename in the prompt, else the first
@@ -258,16 +273,21 @@ def _write_file(prompt: str, targets: list[Path], cfg: Config, out: Output,
                                                errors="replace")[:3000])
             except OSError:
                 pass
+    conversation = render_context(session) if session else ""
+    streamed = cfg.stream and not out.json_mode
     try:
-        reply = backend.generate(
+        reply = stream_or_generate(
+            backend,
             "You are aia, a local workstation assistant. Produce ONLY "
             "the file content requested -- no prose, no markdown "
             "fences, no explanation. Base it on the context (sample "
             "data) when provided; use placeholder account names only "
             "where the context gives none.\n"
+            f"{conversation}"
             f"\n--- context ---\n{context or '(none)'}\n"
             f"\nRequest: {prompt}",
-            model=route_info.model, think=cfg.think)
+            model=route_info.model, think=cfg.think, enabled=streamed,
+            on_chunk=out.token if streamed else None)
     except (OllamaUnavailable, ModelNotFoundError) as exc:
         out.error(str(exc))
         metrics.failed += 1
@@ -295,7 +315,13 @@ def _write_file(prompt: str, targets: list[Path], cfg: Config, out: Output,
                    summary=(f"{'OVERWRITE' if exists else 'Write'} "
                             f"{destination.name} ({len(content)} chars)"),
                    destructive=exists, requires_approval=True)
-    out.line(content)
+    if streamed:
+        out.line()
+    else:
+        out.line(content)
+    if session is not None:
+        record_turn(session, prompt, f"wrote {destination.name} "
+                    f"({len(content)} chars)")
     if dry_run:
         out.approval_card(planned, Path.cwd())
         out.line("dry-run: nothing written")
@@ -388,13 +414,13 @@ def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
         out.verbose_line("read-only request: answering from context, "
                          "no plan will be executed")
         return _answer(prompt, targets, cfg, out, route_info, backend,
-                       metrics)
+                       metrics, session=session)
     if WRITE_FILE.search(prompt):
         out.verbose_line("write-file request: generating content, "
                          "gated before writing")
         metrics.planned += 1
         return _write_file(prompt, targets, cfg, out, route_info, backend,
-                           metrics, dry_run, input_fn)
+                           metrics, dry_run, input_fn, session=session)
     planned = plan(prompt, targets, cfg)
     if planned.kind != "tool" or planned.command != prompt.strip():
         # Local planner already has an executable plan: single step.
@@ -402,7 +428,7 @@ def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
         code = run_plan(planned, cfg, out, input_fn=input_fn,
                         dry_run=dry_run)
         _record(metrics, planned, code)
-        session.turns.append({"prompt": prompt, "code": code})
+        record_turn(session, prompt, code=code)
         out.summary(metrics)
         return metrics
     # Agent loop: plan -> gate -> execute -> observe -> next step,
@@ -413,7 +439,7 @@ def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
     for step in range(1, cfg.max_steps + 1):
         try:
             planned = _ask_llm(prompt, targets, cfg, out, route_info,
-                               backend, history=history)
+                               backend, history=history, session=session)
         except (OllamaUnavailable, ModelNotFoundError) as exc:
             out.error(str(exc))
             metrics.failed += 1
@@ -453,7 +479,7 @@ def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
             out.warn(f"stopped at max_steps={cfg.max_steps}; "
                      "raise with --max-steps or /steps")
             metrics.failed += 1 if code else 0
-    session.turns.append({"prompt": prompt, "code": code})
+    record_turn(session, prompt, code=code)
     out.summary(metrics)
     return metrics
 

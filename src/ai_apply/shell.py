@@ -52,6 +52,9 @@ SLASH_COMMANDS: dict[str, str] = {
     "/mode": "/mode [vi|emacs] -- readline editing mode (default vi)",
     "/steps": "/steps [n] -- agent loop max rounds",
     "/history": "show recent shell history",
+    "/stream": "/stream [true|false] -- stream tokens as they arrive",
+    "/context": "show conversation context carried into prompts",
+    "/forget": "clear conversation context (history file untouched)",
     "/clear": "clear the screen",
     "/exit": "leave the shell",
     "/quit": "leave the shell",
@@ -561,6 +564,17 @@ class Shell:
                 if args:
                     cfg.max_steps = max(1, int(args[0]))
                 out.line(f"max-steps: {cfg.max_steps}")
+            elif command == "/stream":
+                cfg.stream = self._toggle("stream", cfg.stream,
+                                          args[0] if args else None)
+            elif command == "/context":
+                from .lib.conversation import render_context
+                block = render_context(self.session).strip()
+                out.line(block or "(no conversation context yet)")
+            elif command == "/forget":
+                self.session.turns.clear()
+                self.store.save(self.session)
+                out.line("conversation context cleared")
             elif command == "/history":
                 for i, entry in enumerate(self.editor.history[-20:], 1):
                     out.line(f"{i:4}  {entry}")

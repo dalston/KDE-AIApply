@@ -61,6 +61,7 @@ class Config:
     think: bool = False  # passed to the model harness (Ollama "think")
     auto_approve: bool = False  # --auto-approve: skip the y/n/e/s gate
     max_steps: int = 5  # agent loop: plan/execute/observe rounds
+    stream: bool = True  # stream answer/write tokens as they arrive
     editing_mode: str = "vi"  # shell: "vi" (default) or "emacs"
     history_file: Path | None = None  # shell history (readline format)
     permissions: dict[str, bool] = field(default_factory=lambda: dict(DEFAULT_PERMISSIONS))
@@ -126,6 +127,7 @@ def load_config(path: str | Path | None = None) -> Config:
     cfg.context_size = int(llm.get("context_size", 8192))
     cfg.timeout_seconds = int(llm.get("timeout_seconds", 120))
     cfg.think = parse_bool(llm.get("think", False))
+    cfg.stream = parse_bool(llm.get("stream", True))
     perms = dict(DEFAULT_PERMISSIONS)
     perms.update({k: bool(v) for k, v in data.get("permissions", {}).items()})
     cfg.permissions = perms

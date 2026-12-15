@@ -83,6 +83,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="force local-only, never call the LLM")
     p.add_argument("--force", action="store_true",
                    help="overwrite an existing export output")
+    p.add_argument("--no-stream", action="store_true",
+                   help="wait for the full reply instead of streaming")
     p.add_argument("--max-steps", type=int, default=None, metavar="N",
                    help="agent loop rounds: plan/execute/observe "
                         "(default 5)")
@@ -282,6 +284,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.backend = args.backend
     if args.max_steps:
         cfg.max_steps = max(1, args.max_steps)
+    if args.no_stream:
+        cfg.stream = False
     out = Output(verbose=cfg.verbose, json_mode=args.json)
     out.verbose_line(f"think={str(cfg.think).lower()} "
                      f"auto_approve={str(cfg.auto_approve).lower()}")

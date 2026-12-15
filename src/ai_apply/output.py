@@ -48,9 +48,10 @@ class Metrics:
 
 class Output:
     def __init__(self, verbose: bool = False, json_mode: bool = False,
-                 color: bool | None = None):
+                 color: bool | None = None, sink: Any | None = None):
         self.verbose = verbose
         self.json_mode = json_mode
+        self.sink = sink  # lib.events.EventSink (daemon/GUI frontends)
         if color is None:
             # --verbose asks for coloured output explicitly; otherwise
             # colour only on a real terminal. NO_COLOR always wins.
@@ -67,11 +68,26 @@ class Output:
     def _badge(self, label: str, colour: str) -> str:
         return self.paint(f"[{label}]", colour, BOLD)
 
+    def emit(self, kind: str, text: str = "", **fields: Any) -> None:
+        if self.sink is not None:
+            from .lib.events import Event
+            self.sink.emit(Event(kind=kind, text=text, fields=fields))
+
     def event(self, kind: str, **fields: Any) -> None:
+        self.emit(kind, str(fields.get("message") or fields.get("text", "")),
+                  **{k: v for k, v in fields.items() if k != "text"})
         if self.json_mode:
             print(json.dumps({"event": kind, **fields}), flush=True)
 
+    def token(self, chunk: str) -> None:
+        """One streamed chunk: printed live, emitted for frontends."""
+        self.emit("token", chunk)
+        if not self.json_mode:
+            sys.stdout.write(chunk)
+            sys.stdout.flush()
+
     def line(self, text: str = "") -> None:
+        self.emit("line", text)
         if not self.json_mode:
             print(text)
 
@@ -93,7 +109,9 @@ class Output:
 
     def verbose_line(self, text: str) -> None:
         if self.verbose:
-            self.line(self.paint(f"  {text}", CYAN))
+            self.emit("verbose", text)
+            if not self.json_mode:
+                print(self.paint(f"  {text}", CYAN))
 
     def approval_card(self, plan: Any, cwd: Path) -> None:
         self.event("approval_required", command=plan.command,
