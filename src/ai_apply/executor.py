@@ -59,7 +59,10 @@ def approval_gate(plan: Plan, cfg: Config, out: Output,
             if plan.script_path is None:
                 target.write_text(plan.command, encoding="utf-8")
             subprocess.run([editor, str(target)])
-            plan.command = target.read_text(encoding="utf-8")
+            if plan.script_path is None:
+                plan.command = target.read_text(encoding="utf-8").strip()
+            # Script edits live in the file; command stays the path.
+            plan.refresh_destructive()
             out.approval_card(plan, cwd or Path.cwd())
             continue
         out.line("answer y, n, e or s")
@@ -71,6 +74,17 @@ def run_plan(plan: Plan, cfg: Config, out: Output,
     """Execute an approved plan. Returns a process-style exit code."""
     if plan.kind == "none":
         return 0
+    if plan.kind not in ("oneliner", "script"):
+        out.error(f"plan kind {plan.kind!r} needs the LLM planner; "
+                  "drop --local so the agent can ask the model")
+        return 2
+    permission = {"oneliner": "exec_oneliner", "script": "exec_script"}.get(
+        plan.kind)
+    if permission and not cfg.has_permission(permission):
+        out.error(f"permission {permission!r} is disabled in config "
+                  "[permissions]; nothing executed")
+        _cleanup(plan, cfg, out, failed=False)
+        return 2
     if plan.requires_approval and cfg.require_approval and not dry_run:
         if not _approval_input_available(input_fn):
             out.error("approval required but no terminal or piped input; "
@@ -87,6 +101,8 @@ def run_plan(plan: Plan, cfg: Config, out: Output,
             _cleanup(plan, cfg, out, failed=False)
             return 0
     if dry_run:
+        # Show exactly what would run -- reviewing the script is the point.
+        out.approval_card(plan, Path.cwd())
         out.line("dry-run: nothing executed")
         _cleanup(plan, cfg, out, failed=False)
         return 0
@@ -96,7 +112,8 @@ def run_plan(plan: Plan, cfg: Config, out: Output,
         code = _run_shell(str(plan.script_path), cfg, out)
         _cleanup(plan, cfg, out, failed=code != 0)
         return code
-    out.error(f"plan kind {plan.kind!r} needs the LLM agent (Slice 2 agent loop)")
+    out.error(f"plan kind {plan.kind!r} needs the LLM planner; "
+              "drop --local so the agent can ask the model")
     return 2
 
 

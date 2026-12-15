@@ -30,8 +30,22 @@ No job-application features, by design.
   `qdbus6`/`qdbus` next, `xclip`/`xsel` X11 fallback last; a failing
   backend falls through, none working names the package to install.
   CLI: `aia clip get|set|status`; `aia doctor` reports backends.
-- Tests: `tests/test_notes_and_clipboard.py` (fake clipboard backends;
-  real Plasma clipboard still needs a workstation check)
+- Tests: `tests/test_notes_and_clipboard.py` (fake clipboard backends)
+- Workstation-verified by David Dec 14, 2026: doctor, notes search/tags,
+  clip set/get round-trip on real Plasma 6 / Wayland with his vault.
+
+## Built (LLM script plans, Dec 14, 2026)
+- Multi-step prompts now produce a real temp script from the LLM
+  (`planner.plan_from_llm` validates oneliner/script replies; fences
+  stripped, shebang + `set -euo pipefail` normalised, 20k-char review
+  cap, destructive scan over command + script source).
+- `exec_oneliner` / `exec_script` permissions enforced in the executor;
+  `--dry-run` shows the full command/script and executes nothing;
+  approval-gate edits rescan for destructive ops.
+- Notes context (budgeted vault excerpts) is offered to the local
+  Ollama backend only -- never to a remote/specialist backend.
+- Tests: `tests/test_llm_script_plans.py` (fake backend; real Ollama
+  script generation still needs a workstation check)
 
 ## Planned — Slice 3, rest (Daemon, State & Extended Plugins)
 - `daemon.py` (`aiad`, systemd `--user` unit, Unix socket / D-Bus /

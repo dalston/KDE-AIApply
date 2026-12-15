@@ -14,6 +14,10 @@ Planned, not built: daemon, GUI, Plasmoid, Dolphin menu — see `ROADMAP.md`.
   `aia count`, `aia doctor`
 - Local Ollama backend (`http://localhost:11434`, default model
   `qwen2.5:7b`, configurable); remote backends are typed stubs
+- LLM plans: one-liners for single commands, full temp Bash/Python
+  scripts for multi-step work (bulk renames, batch transforms) --
+  validated, destructive-scanned, shown in full at the approval gate;
+  `--dry-run` previews the exact script and executes nothing
 - Approval gate before any mutation/script/deletion (`y`/`n`/`e`/`s`);
   deletions go to XDG Trash; scope defaults to home, excluding
   `~/.ssh`, `~/.gnupg`, `.git` and similar paths
@@ -47,6 +51,9 @@ aia notes tags
 aia clip status
 echo "hello" | aia clip set
 aia clip get
+mkdir -p ~/aia-demo && touch ~/aia-demo/{a,b}.txt
+aia --dry-run "rename all .txt files to .md" ~/aia-demo   # preview script
+aia "rename all .txt files to .md" ~/aia-demo             # approve y/n/e/s
 ```
 
 ## Config

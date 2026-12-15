@@ -1,39 +1,92 @@
-"""Agentic loop, CLI edition (Slice 2, no daemon).
+"""Agentic loop, CLI edition (no daemon yet).
 
 Flow: resolve targets -> router picks backend -> planner proposes a plan
-(tool / one-liner / script) -> executor gates and runs it. Local-only
+(one-liner or temp script) -> executor gates and runs it. Local-only
 tasks (list / find / search / count) run without the LLM, so they work
-when Ollama is not running. LLM tasks ask ollama_local for a short plan;
-a malformed LLM reply is reported, never executed.
+when Ollama is not running. Everything else asks the routed backend for
+a JSON plan, validated by ``planner.plan_from_llm``; a malformed or
+non-executable reply is reported, never executed. Notes context from
+the knowledge_notes plugin is offered only to the local backend --
+vault contents never leave the workstation for a remote model.
 """
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from .config import Config
 from .executor import run_plan
 from .llm.base import ModelNotFoundError, OllamaUnavailable
 from .llm.stubs import load_backend
 from .output import Metrics, Output
-from .planner import plan
+from .planner import MULTI_STEP, plan, plan_from_llm
 from .plugins.filesystem import FilesystemPlugin
+from .plugins.knowledge_notes import KnowledgeNotesPlugin
 from .router import route, route_local_only
 from .session_store import Session
 
 SYSTEM_PROMPT = (
-    "You are aia, a local workstation assistant. Reply with JSON only: "
-    '{"kind": "oneliner"|"script"|"tool", "command": "...", '
-    '"summary": "one line"}. Never include prose outside the JSON. '
-    "Never propose rm -rf, or paths outside the given targets.")
+    "You are aia, a local workstation assistant. Reply with JSON only, "
+    "no prose, no markdown fences. Either a one-liner:\n"
+    '{"kind": "oneliner", "command": "<single shell command>", '
+    '"summary": "<one line>"}\n'
+    "or, for multi-step work (loops, bulk renames, batch transforms), "
+    "a complete script:\n"
+    '{"kind": "script", "script_kind": "bash"|"python", '
+    '"source": "<full script source>", "summary": "<one line>"}\n'
+    "Rules: touch only the given targets; quote every path; never "
+    "propose rm -rf (use `gio trash` for deletions); scripts must be "
+    "idempotent, fail loudly, and print a short summary of what changed.")
+
+
+def _notes_context(prompt: str, cfg: Config, backend_name: str,
+                   out: Output) -> str:
+    """Budgeted vault excerpts for the local model only; '' otherwise."""
+    if backend_name != "ollama_local" or not cfg.has_permission("notes_read"):
+        return ""
+    try:
+        block = KnowledgeNotesPlugin().context(cfg, prompt, max_chars=2000)
+    except (PermissionError, ValueError, OSError):
+        return ""
+    if block:
+        out.verbose_line("notes context: vault excerpts included (local only)")
+        return f"\n--- notes context (cite filenames) ---\n{block}\n"
+    return ""
+
+
+def _ask_llm(prompt: str, targets: list[Path], cfg: Config, out: Output,
+             route_info, backend: Any | None):
+    """One LLM round-trip -> validated Plan. Raises on any failure."""
+    # Piped stdin is task context, read only now (non-blocking) so it is
+    # not consumed before an approval gate that needs the same stdin.
+    if not sys.stdin.isatty():
+        try:
+            import select
+            if select.select([sys.stdin], [], [], 0.0)[0]:
+                if stdin_text := sys.stdin.read():
+                    prompt = f"{prompt}\n--- stdin ---\n{stdin_text}"
+        except (OSError, ValueError):
+            pass
+    hint = ("This is multi-step work: reply with a script plan."
+            if MULTI_STEP.search(prompt) else
+            "Prefer a one-liner; use a script only if truly multi-step.")
+    backend = backend or load_backend(route_info.backend, cfg)
+    reply = backend.generate(
+        f"{SYSTEM_PROMPT}\n{hint}\nTargets: {targets}"
+        f"{_notes_context(prompt, cfg, route_info.backend, out)}"
+        f"\nTask: {prompt}",
+        model=route_info.model)
+    data = json.loads(reply[reply.index("{"):reply.rindex("}") + 1])
+    return plan_from_llm(data, targets)
 
 
 def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
                session: Session, dry_run: bool = False,
                backend_override: str | None = None,
                model_override: str | None = None,
-               input_fn=None) -> Metrics:
+               input_fn=None, backend: Any | None = None) -> Metrics:
     metrics = Metrics()
     metrics.scanned = len(targets)
     fs = FilesystemPlugin()
@@ -67,41 +120,22 @@ def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
     out.event("plan", backend=route_info.backend, model=route_info.model)
     planned = plan(prompt, targets, cfg)
     metrics.planned += 1
-    if planned.kind == "tool" and planned.command == prompt:
-        # No local plan matched: ask the LLM for a JSON plan. Piped stdin
-        # is task context here, read only now (non-blocking) so it is not
-        # consumed before an approval gate that needs the same stdin.
-        if not sys.stdin.isatty():
-            try:
-                import select
-                if select.select([sys.stdin], [], [], 0.0)[0]:
-                    if stdin_text := sys.stdin.read():
-                        prompt = f"{prompt}\n--- stdin ---\n{stdin_text}"
-            except (OSError, ValueError):
-                pass
+    if planned.kind == "tool" and planned.command == prompt.strip():
         try:
-            backend = load_backend(route_info.backend, cfg)
-            reply = backend.generate(
-                f"{SYSTEM_PROMPT}\nTargets: {targets}\nTask: {prompt}",
-                model=route_info.model)
-            data = json.loads(reply[reply.index("{"):reply.rindex("}") + 1])
-            planned = plan(data.get("command", prompt), targets, cfg)
-            planned.summary = data.get("summary", planned.summary)
-            if data.get("kind") == "oneliner":
-                planned.kind, planned.command = "oneliner", data["command"]
+            planned = _ask_llm(prompt, targets, cfg, out, route_info, backend)
         except (OllamaUnavailable, ModelNotFoundError) as exc:
             out.error(str(exc))
             metrics.failed += 1
             out.summary(metrics)
             return metrics
-        except (ValueError, KeyError, IndexError):
-            out.error("LLM reply was not valid plan JSON; nothing executed")
+        except (ValueError, KeyError, IndexError) as exc:
+            out.error(f"LLM reply was not a valid plan ({exc}); "
+                      "nothing executed")
             metrics.failed += 1
             out.summary(metrics)
             return metrics
-        except Exception as exc:  # stub backend etc: fall back to local
-            out.warn(f"backend {route_info.backend} unavailable ({exc}); "
-                     "falling back to ollama_local")
+        except Exception as exc:  # stub backend etc.
+            out.warn(f"backend {route_info.backend} unavailable ({exc})")
             metrics.failed += 1
             out.summary(metrics)
             return metrics
