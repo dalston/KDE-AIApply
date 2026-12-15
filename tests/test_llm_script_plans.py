@@ -17,7 +17,7 @@ class FakeBackend:
     def __init__(self, reply):
         self.reply, self.prompts = reply, []
 
-    def generate(self, prompt, model=None):
+    def generate(self, prompt, model=None, **kwargs):
         self.prompts.append(prompt)
         return self.reply
 

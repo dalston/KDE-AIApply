@@ -16,8 +16,11 @@ Usage:
     aia doctor                             # environment checks
     aia --gui                              # planned Slice 4, not built yet
 
-Flags: --verbose/-v, --json, --dry-run, --model, --backend, --group,
---list-file, --resume, --config. Approval gate applies to every mutation.
+Flags: --verbose/-v (coloured detail), --json, --dry-run, --model,
+--backend, --think[=true|false] (default false; passed to the model
+harness, e.g. Ollama), --auto-approve/-y (skip the approval gate for
+every command/tool-call; permissions and scope still apply),
+--group, --list-file, --resume, --config.
 """
 from __future__ import annotations
 
@@ -28,7 +31,7 @@ from pathlib import Path
 
 from . import __version__
 from .agent import run_prompt
-from .config import Config, load_config
+from .config import Config, load_config, parse_bool
 from .executor import run_plan
 from .llm.base import ModelNotFoundError, OllamaUnavailable
 from .llm.ollama_local import OllamaLocalBackend
@@ -53,9 +56,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("targets", nargs="*", help="files, dirs or globs")
     p.add_argument("--version", action="store_true")
     p.add_argument("--gui", action="store_true", help="planned Slice 4")
-    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true",
+                   help="coloured detail output (backend, think, targets)")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--dry-run", action="store_true",
+                   help="show the exact command/script, execute nothing")
+    p.add_argument("-y", "--yes", "--auto-approve", action="store_true",
+                   dest="auto_approve",
+                   help="auto-approve every command/tool-call, skipping "
+                        "the y/n/e/s gate (permissions/scope still apply)")
+    p.add_argument("--think", nargs="?", const="true", default=None,
+                   metavar="BOOL",
+                   help="pass think=true/false to the model harness "
+                        "(Ollama); bare --think means true, default false")
     p.add_argument("--model", help="override default Ollama model")
     p.add_argument("--backend", help="override LLM backend")
     p.add_argument("--group", action="append", default=[],
@@ -248,7 +261,17 @@ def main(argv: list[str] | None = None) -> int:
     cfg: Config = load_config(args.config)
     if args.verbose:
         cfg.verbose = True
+    if args.auto_approve:
+        cfg.auto_approve = True
+    if args.think is not None:
+        try:
+            cfg.think = parse_bool(args.think)
+        except ValueError as exc:
+            print(f"aia --think: {exc}", file=sys.stderr)
+            return 2
     out = Output(verbose=cfg.verbose, json_mode=args.json)
+    out.verbose_line(f"think={str(cfg.think).lower()} "
+                     f"auto_approve={str(cfg.auto_approve).lower()}")
     store = SessionStore()
     session = store.load_or_create(args.resume)
     out.verbose_line(f"session: {session.id} (resume with --resume {session.id})")

@@ -26,6 +26,18 @@ DEFAULT_PERMISSIONS: dict[str, bool] = {
 DEFAULT_EXCLUDED = ["~/.ssh", "~/.gnupg", "~/.aws", "~/.config/aia", ".git"]
 
 
+def parse_bool(value: object) -> bool:
+    """Bool from TOML/env/CLI text: true/false, yes/no, on/off, 1/0."""
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("true", "yes", "on", "1"):
+        return True
+    if text in ("false", "no", "off", "0", ""):
+        return False
+    raise ValueError(f"not a boolean: {value!r} (use true or false)")
+
+
 def default_config_path() -> Path:
     if env := os.environ.get("AIA_CONFIG"):
         return Path(env).expanduser()
@@ -46,6 +58,8 @@ class Config:
     timeout_seconds: int = 120
     verbose: bool = False
     debug: bool = False
+    think: bool = False  # passed to the model harness (Ollama "think")
+    auto_approve: bool = False  # --auto-approve: skip the y/n/e/s gate
     permissions: dict[str, bool] = field(default_factory=lambda: dict(DEFAULT_PERMISSIONS))
     plugin_overrides: dict[str, dict[str, bool]] = field(default_factory=dict)
     allowed_roots: list[Path] = field(default_factory=lambda: [Path.home()])
@@ -108,6 +122,7 @@ def load_config(path: str | Path | None = None) -> Config:
     cfg.keep_alive = llm.get("keep_alive", "5m")
     cfg.context_size = int(llm.get("context_size", 8192))
     cfg.timeout_seconds = int(llm.get("timeout_seconds", 120))
+    cfg.think = parse_bool(llm.get("think", False))
     perms = dict(DEFAULT_PERMISSIONS)
     perms.update({k: bool(v) for k, v in data.get("permissions", {}).items()})
     cfg.permissions = perms
@@ -133,6 +148,8 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.verbose = True
     if os.environ.get("AIA_DEBUG") in ("1", "true", "yes"):
         cfg.debug = True
+    if os.environ.get("AIA_THINK") is not None:
+        cfg.think = parse_bool(os.environ["AIA_THINK"])
     if model := os.environ.get("AIA_MODEL"):
         cfg.model = model
     return cfg

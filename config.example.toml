@@ -1,5 +1,5 @@
 # AI Apply example config. Copy to ~/.config/aia/config.toml and edit.
-# Env overrides: AIA_VERBOSE, AIA_DEBUG, AIA_CONFIG, AIA_MODEL
+# Env overrides: AIA_VERBOSE, AIA_DEBUG, AIA_CONFIG, AIA_MODEL, AIA_THINK
 # No job-application features exist in this project by design.
 
 [llm]
@@ -9,6 +9,7 @@ base_url = "http://localhost:11434"
 keep_alive = "5m"
 context_size = 8192
 timeout_seconds = 120
+think = false  # passed to the harness (Ollama "think"); --think overrides
 
 [llm.remote_ollama]
 enabled = false

@@ -112,6 +112,23 @@ class OllamaLocalBackend(LLMBackend):
             f"Pull it with `ollama pull {model}`, "
             "or use a model you have: `aia --model <name> ...`.")
 
+    def _think(self, kwargs: dict[str, Any]) -> bool:
+        # Explicit call-site value wins; else config (--think, default false).
+        return bool(kwargs.get("think", self.cfg.think))
+
+    def _post(self, path: str, payload: dict[str, Any]) -> Any:
+        try:
+            return _request(f"{self.base_url}{path}", payload,
+                            self.cfg.timeout_seconds, self.base_url)
+        except OllamaUnavailable as exc:
+            # Some models/harnesses reject "think" outright; retry once
+            # without it rather than failing a working setup.
+            if "think" not in payload or "think" not in str(exc).lower():
+                raise
+            retry = {k: v for k, v in payload.items() if k != "think"}
+            return _request(f"{self.base_url}{path}", retry,
+                            self.cfg.timeout_seconds, self.base_url)
+
     def generate(self, prompt: str, model: str | None = None, **kwargs: Any) -> str:
         model = model or self.cfg.model
         self._ensure_model(model)
@@ -119,11 +136,11 @@ class OllamaLocalBackend(LLMBackend):
             "model": model,
             "prompt": prompt,
             "stream": False,
+            "think": self._think(kwargs),
             "keep_alive": self.cfg.keep_alive,
             "options": {"num_ctx": self.cfg.context_size},
         }
-        data = _request(f"{self.base_url}/api/generate", payload,
-                        self.cfg.timeout_seconds, self.base_url)
+        data = self._post("/api/generate", payload)
         return str(data.get("response", ""))
 
     def stream(self, prompt: str, model: str | None = None,
@@ -132,13 +149,14 @@ class OllamaLocalBackend(LLMBackend):
         # model fails fast with the right message.
         model = model or self.cfg.model
         self._ensure_model(model)
-        return self._stream(prompt, model)
+        return self._stream(prompt, model, self._think(kwargs))
 
-    def _stream(self, prompt: str, model: str) -> Iterator[str]:
+    def _stream(self, prompt: str, model: str, think: bool = False) -> Iterator[str]:
         payload = {
             "model": model,
             "prompt": prompt,
             "stream": True,
+            "think": think,
             "keep_alive": self.cfg.keep_alive,
             "options": {"num_ctx": self.cfg.context_size},
         }
@@ -167,7 +185,7 @@ class OllamaLocalBackend(LLMBackend):
 
     def chat_with_tools(self, messages: list[LLMMessage],
                         tools: list[dict[str, Any]],
-                        model: str | None = None) -> LLMMessage:
+                        model: str | None = None, **kwargs: Any) -> LLMMessage:
         model = model or self.cfg.model
         self._ensure_model(model)
         payload = {
@@ -175,11 +193,11 @@ class OllamaLocalBackend(LLMBackend):
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "tools": tools,
             "stream": False,
+            "think": self._think(kwargs),
             "keep_alive": self.cfg.keep_alive,
             "options": {"num_ctx": self.cfg.context_size},
         }
-        data = _request(f"{self.base_url}/api/chat", payload,
-                        self.cfg.timeout_seconds, self.base_url)
+        data = self._post("/api/chat", payload)
         msg = data.get("message", {})
         return LLMMessage(role="assistant", content=str(msg.get("content", "")),
                           tool_calls=list(msg.get("tool_calls", [])))

@@ -20,7 +20,15 @@ Planned, not built: daemon, GUI, Plasmoid, Dolphin menu — see `ROADMAP.md`.
   `--dry-run` previews the exact script and executes nothing
 - Approval gate before any mutation/script/deletion (`y`/`n`/`e`/`s`);
   deletions go to XDG Trash; scope defaults to home, excluding
-  `~/.ssh`, `~/.gnupg`, `.git` and similar paths
+  `~/.ssh`, `~/.gnupg`, `.git` and similar paths.
+  `--auto-approve`/`-y` skips the gate for every command/tool-call
+  (card still shown; permissions/scope still apply, `--dry-run` still
+  executes nothing)
+- `--verbose`/`-v`: coloured detail (backend, think, targets, executing
+  command); `NO_COLOR` disables colour, `--json` never emits ANSI
+- `--think[=true|false]`: passed to the model harness (Ollama `think`),
+  default `false`; also `[llm] think` in config or `AIA_THINK`.
+  Bare `--think` means true -- put it after the prompt or use `--think=true`
 - Session store with named working sets (`@last`, `@set1`) for
   multi-turn inspect-then-act
 - Notes: `aia notes search <query>` (ranked, `#tag` terms work),
@@ -62,7 +70,7 @@ aia "rename all .txt files to .md" ~/aia-demo             # approve y/n/e/s
 
 ## Config
 Copy `config.example.toml` to `~/.config/aia/config.toml`.
-Env overrides: `AIA_VERBOSE`, `AIA_DEBUG`, `AIA_CONFIG`, `AIA_MODEL`.
+Env overrides: `AIA_VERBOSE`, `AIA_DEBUG`, `AIA_CONFIG`, `AIA_MODEL`, `AIA_THINK`.
 Default vaults: `~/Documents/notes/Artham`, `~/Documents/notes`
 (missing paths are skipped silently).
 

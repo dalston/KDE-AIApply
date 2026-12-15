@@ -77,7 +77,7 @@ def _ask_llm(prompt: str, targets: list[Path], cfg: Config, out: Output,
         f"{SYSTEM_PROMPT}\n{hint}\nTargets: {targets}"
         f"{_notes_context(prompt, cfg, route_info.backend, out)}"
         f"\nTask: {prompt}",
-        model=route_info.model)
+        model=route_info.model, think=cfg.think)
     data = json.loads(reply[reply.index("{"):reply.rindex("}") + 1])
     return plan_from_llm(data, targets)
 
@@ -116,8 +116,11 @@ def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
     # LLM path.
     route_info = route(prompt, cfg, backend_override, model_override)
     out.verbose_line(f"backend: {route_info.backend} model: {route_info.model}"
+                     f" think={str(cfg.think).lower()}"
+                     f" auto_approve={str(cfg.auto_approve).lower()}"
                      f" ({route_info.reason})")
-    out.event("plan", backend=route_info.backend, model=route_info.model)
+    out.event("plan", backend=route_info.backend, model=route_info.model,
+              think=cfg.think, auto_approve=cfg.auto_approve)
     planned = plan(prompt, targets, cfg)
     metrics.planned += 1
     if planned.kind == "tool" and planned.command == prompt.strip():

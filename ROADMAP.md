@@ -59,6 +59,12 @@ No job-application features, by design.
   CLI: `aia export <input> <output> [--force]`; `aia doctor` reports
   getent/pandoc. No plugin stubs remain.
 - Tests: `tests/test_getent_and_exporter.py`
+- Flags (Dec 14, 2026): `--auto-approve`/`-y` skips the approval gate
+  for every command/tool-call (permissions/scope/dry-run still apply);
+  `--verbose` is coloured detail (`NO_COLOR` respected, `--json` clean);
+  `--think[=bool]` (default false, `[llm] think`/`AIA_THINK` too) is
+  passed to the harness (Ollama `think` in generate/stream/chat, with a
+  retry-without-think if a model rejects it). Tests: `tests/test_flags.py`
 
 ## Planned — Slice 3, rest (Daemon & State)
 - `daemon.py` (`aiad`, systemd `--user` unit, Unix socket / D-Bus /

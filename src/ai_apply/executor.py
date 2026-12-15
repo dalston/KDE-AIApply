@@ -86,26 +86,37 @@ def run_plan(plan: Plan, cfg: Config, out: Output,
         _cleanup(plan, cfg, out, failed=False)
         return 2
     if plan.requires_approval and cfg.require_approval and not dry_run:
-        if not _approval_input_available(input_fn):
+        if cfg.auto_approve:
+            # --auto-approve: gate skipped, card still shown for the
+            # record; permissions/scope above still apply, and
+            # --dry-run (checked below) still executes nothing.
+            out.approval_card(plan, Path.cwd())
+            out.warn("auto-approved (--auto-approve)")
+            out.event("auto_approved", command=plan.command)
+            plan.decision = "y"
+        elif not _approval_input_available(input_fn):
             out.error("approval required but no terminal or piped input; "
-                      "run interactively, pipe y/n, or use --dry-run")
+                      "run interactively, pipe y/n, use --auto-approve, "
+                      "or use --dry-run")
             return 2
-        decision = approval_gate(plan, cfg, out, input_fn)
-        plan.decision = decision
-        if decision == "n":
-            out.line("cancelled")
-            _cleanup(plan, cfg, out, failed=False)
-            return 130
-        if decision == "s":
-            out.line("skipped")
-            _cleanup(plan, cfg, out, failed=False)
-            return 0
+        else:
+            decision = approval_gate(plan, cfg, out, input_fn)
+            plan.decision = decision
+            if decision == "n":
+                out.line("cancelled")
+                _cleanup(plan, cfg, out, failed=False)
+                return 130
+            if decision == "s":
+                out.line("skipped")
+                _cleanup(plan, cfg, out, failed=False)
+                return 0
     if dry_run:
         # Show exactly what would run -- reviewing the script is the point.
         out.approval_card(plan, Path.cwd())
         out.line("dry-run: nothing executed")
         _cleanup(plan, cfg, out, failed=False)
         return 0
+    out.verbose_line(f"executing {plan.kind}: {plan.command}")
     if plan.kind == "oneliner":
         return _run_shell(plan.command, cfg, out)
     if plan.kind == "script" and plan.script_path:
