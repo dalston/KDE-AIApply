@@ -7,6 +7,9 @@ Usage:
     aia --resume <id> "delete the .bak ones from @last"
     aia search <pattern> [targets...]      # local, no LLM needed
     aia list [targets...]                  # local, no LLM needed
+    aia notes search <query...>            # vaults/notes, no LLM needed
+    aia notes read <path> | tags | backlinks <title...> | context <query...>
+    aia clip get | set [text...] | status  # Plasma clipboard (Wayland first)
     aia doctor                             # environment checks
     aia --gui                              # planned Slice 4, not built yet
 
@@ -29,6 +32,8 @@ from .llm.ollama_local import OllamaLocalBackend
 from .output import Metrics, Output
 from .planner import plan
 from .plugins.filesystem import FilesystemPlugin
+from .plugins.knowledge_notes import KnowledgeNotesPlugin
+from .plugins.plasma_clipboard import ClipboardUnavailable, PlasmaClipboardPlugin
 from .session_store import SessionStore
 from .target_resolver import resolve_list_file, resolve_targets
 
@@ -99,7 +104,75 @@ def _doctor(cfg: Config, out: Output) -> int:
         out.warn(str(exc))
     out.line(f"config model: {cfg.model}  backend: {cfg.backend}")
     out.line(f"vaults found: {cfg.existing_vaults or 'none'}")
+    clip = PlasmaClipboardPlugin().status(cfg)
+    out.line(f"clipboard: session={clip['session']} "
+             f"read={clip['read_backends'] or 'none'} "
+             f"write={clip['write_backends'] or 'none'}")
     return 0
+
+
+def _notes(cfg: Config, out: Output, session, argv: list[str]) -> int:
+    if not argv:
+        raise ValueError("usage: aia notes search|read|tags|backlinks|context ...")
+    notes, action, rest = KnowledgeNotesPlugin(), argv[0], argv[1:]
+    metrics = Metrics()
+    if action == "search" and rest:
+        hits = notes.search(cfg, " ".join(rest))
+        for hit in hits:
+            out.event("note_hit", **hit)
+            out.line(f"{hit['path']}:{hit['line']}  {hit['title']}"
+                     + (f"  {hit['snippet']}" if hit["snippet"] else ""))
+        session.set_working_set("last", [h["path"] for h in hits])
+        metrics.scanned, metrics.applied = len(hits), len(hits)
+    elif action == "read" and rest:
+        start = int(rest[1]) if len(rest) > 1 else 1
+        for line in notes.read(cfg, rest[0], start=start):
+            out.line(line)
+        metrics.applied = 1
+    elif action == "tags":
+        for tag, count in notes.tags(cfg).items():
+            out.line(f"#{tag}  {count}")
+            metrics.applied += 1
+    elif action == "backlinks" and rest:
+        for hit in notes.backlinks(cfg, " ".join(rest)):
+            out.line(f"{hit['path']}  {hit['title']}")
+            metrics.applied += 1
+    elif action == "context" and rest:
+        out.line(notes.context(cfg, " ".join(rest)))
+        metrics.applied = 1
+    else:
+        raise ValueError(f"unknown notes action: {action!r} "
+                         "(search|read|tags|backlinks|context)")
+    out.summary(metrics)
+    return 0
+
+
+def _clip(cfg: Config, out: Output, argv: list[str]) -> int:
+    if not argv:
+        raise ValueError("usage: aia clip get|set [text...]|status")
+    clip, action, rest = PlasmaClipboardPlugin(), argv[0], argv[1:]
+    if action == "get":
+        text = clip.get_text(cfg)
+        out.event("clipboard", text=text)
+        if not out.json_mode:
+            sys.stdout.write(text if text.endswith("\n") or not text
+                             else text + "\n")
+        return 0
+    if action == "set":
+        text = " ".join(rest)
+        if not text and not sys.stdin.isatty():
+            text = sys.stdin.read()
+        if not text:
+            raise ValueError("aia clip set needs text (argument or stdin)")
+        out.ok(f"clipboard set via {clip.set_text(cfg, text)}")
+        return 0
+    if action == "status":
+        status = clip.status(cfg)
+        out.event("clipboard_status", **status)
+        for key, value in status.items():
+            out.line(f"{key}: {value}")
+        return 0
+    raise ValueError(f"unknown clip action: {action!r} (get|set|status)")
 
 
 def _repl(cfg: Config, out: Output, session, store: SessionStore) -> int:
@@ -139,6 +212,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.prompt in ("doctor",) and not args.targets:
             return _doctor(cfg, out)
+        if args.prompt == "notes":
+            code = _notes(cfg, out, session, args.targets)
+            store.save(session)
+            return code
+        if args.prompt == "clip":
+            return _clip(cfg, out, args.targets)
         if args.prompt in ("list", "search") and args.targets:
             # Direct local subcommand form: aia search PATTERN targets...
             # --list-file / --group still apply to the target list.
@@ -181,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     except (PermissionError, ValueError, FileNotFoundError) as exc:
         out.error(str(exc))
         return 2
-    except (OllamaUnavailable, ModelNotFoundError) as exc:
+    except (OllamaUnavailable, ModelNotFoundError, ClipboardUnavailable) as exc:
         out.error(str(exc))
         return 3
 

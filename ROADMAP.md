@@ -19,13 +19,25 @@ No job-application features, by design.
   `test_permissions.py`, `test_router_and_plugins.py`,
   `test_session_workflows.py`
 
-## Planned — Slice 3 (Daemon, State & Extended Plugins)
+## Built (Slice 3, first half — notes + clipboard plugins, Dec 14, 2026)
+- `plugins/knowledge_notes.py`: ranked search over Obsidian vaults + note
+  dirs (frontmatter title/tags/aliases, inline `#tags`, headings,
+  `[[wikilinks]]` backlinks), paginated read scoped to configured roots,
+  tag counts, token-budgeted `context()` excerpts citing filenames.
+  CLI: `aia notes search|read|tags|backlinks|context`
+- `plugins/plasma_clipboard.py`: text clipboard, Wayland
+  `wl-paste`/`wl-copy` first (stdin, never argv), Klipper D-Bus via
+  `qdbus6`/`qdbus` next, `xclip`/`xsel` X11 fallback last; a failing
+  backend falls through, none working names the package to install.
+  CLI: `aia clip get|set|status`; `aia doctor` reports backends.
+- Tests: `tests/test_notes_and_clipboard.py` (fake clipboard backends;
+  real Plasma clipboard still needs a workstation check)
+
+## Planned — Slice 3, rest (Daemon, State & Extended Plugins)
 - `daemon.py` (`aiad`, systemd `--user` unit, Unix socket / D-Bus /
   localhost HTTP-SSE, shared session state, approval queue, event stream)
 - Full `session_store.py` (daemon-shared, diffs, audit log)
-- `plugins/getent.py`, `plugins/knowledge_notes.py` (Obsidian + ASCII notes),
-  `plugins/plasma_clipboard.py` (Klipper D-Bus, Wayland wl-copy/wl-paste
-  first, X11 fallback), `plugins/doc_exporter.py` (PDF/MD/ODT/DOCX/TXT)
+- `plugins/getent.py`, `plugins/doc_exporter.py` (PDF/MD/ODT/DOCX/TXT)
 - Stubs for these plugins already exist in `src/ai_apply/plugins/`.
 
 ## Planned — Slice 4 (KDE Plasma 6 GUI, Dolphin & Plasmoid)

@@ -3,7 +3,8 @@
 Local-first, general-purpose agentic assistant for a KDE Plasma 6
 workstation. **General workstation use only — no job-application features.**
 
-Built: Slice 1 (Foundation) + Slice 2 (Core Engine & Local Ollama).
+Built: Slice 1 (Foundation) + Slice 2 (Core Engine & Local Ollama) +
+notes/clipboard plugins (Slice 3, first half).
 Planned, not built: daemon, GUI, Plasmoid, Dolphin menu — see `ROADMAP.md`.
 
 ## What works now
@@ -18,7 +19,10 @@ Planned, not built: daemon, GUI, Plasmoid, Dolphin menu — see `ROADMAP.md`.
   `~/.ssh`, `~/.gnupg`, `.git` and similar paths
 - Session store with named working sets (`@last`, `@set1`) for
   multi-turn inspect-then-act
-- Wayland first for clipboard (planned Slice 3); X11 only as fallback
+- Notes: `aia notes search <query>` (ranked, `#tag` terms work),
+  `aia notes read|tags|backlinks|context` over the configured vaults
+- Clipboard: `aia clip get|set|status` — Wayland `wl-copy`/`wl-paste`
+  first, Klipper D-Bus next, X11 `xclip`/`xsel` only as fallback
 
 ## Workstation test (openSUSE Tumbleweed, Plasma 6, Wayland)
 ```bash
@@ -38,6 +42,11 @@ echo "hello" | aia "list files"
 aia "search TODO" --list-file targets.txt --group notes
 aia --resume <id> "search FIXME"   # after a search, @last holds the hits
 aia --dry-run "list *.md" ~/Documents
+aia notes search ansible
+aia notes tags
+aia clip status
+echo "hello" | aia clip set
+aia clip get
 ```
 
 ## Config
