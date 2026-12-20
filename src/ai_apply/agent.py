@@ -8,9 +8,15 @@ what / how ...) are answered in prose from note/file context and never
 become executable plans. Everything else asks the routed backend for
 a JSON plan, validated by ``planner.plan_from_llm`` and
 ``planner.validate_intent``; a malformed, non-executable, or
-intent-mismatched reply is reported, never executed. Notes context
-from the knowledge_notes plugin is offered only to the local backend --
-vault contents never leave the workstation for a remote model.
+intent-mismatched reply is reported, never executed. Automatic notes
+context is offered only when the model endpoint is loopback
+(lib/endpoint.py) -- vault contents never leave the workstation for a
+remote model, whatever the backend is named.
+
+Tool calling: when the backend supports it, the agent loop first runs
+lib/tool_loop.py -- the model proposes tool calls (built-in plugins +
+MCP servers, one registry), aia gates and executes them locally. A
+backend/model without tool support falls back to the JSON-plan loop.
 """
 from __future__ import annotations
 
@@ -23,7 +29,9 @@ from typing import Any
 from .config import Config
 from .executor import run_plan
 from .lib.conversation import record_turn, render_context
+from .lib.endpoint import endpoint_label, is_loopback_url
 from .lib.streaming import stream_or_generate
+from .lib.tool_loop import run_tool_loop
 from .llm.base import ModelNotFoundError, OllamaUnavailable
 from .llm.stubs import load_backend
 from .output import Metrics, Output
@@ -55,17 +63,34 @@ SYSTEM_PROMPT = (
     "summary of what changed.")
 
 
+def _private_context_allowed(cfg: Config, backend_name: str) -> bool:
+    """Automatic private context (vault excerpts) may go only to the
+    Ollama backend *and* only when its endpoint is actually loopback.
+    A backend named ollama_local pointed at a Tailscale/LAN host is
+    remote; a remote/specialist backend never qualifies, whatever
+    base_url says. Fail closed on unparseable URLs."""
+    return backend_name == "ollama_local" and is_loopback_url(cfg.base_url)
+
+
 def _notes_context(prompt: str, cfg: Config, backend_name: str,
                    out: Output) -> str:
-    """Budgeted vault excerpts for the local model only; '' otherwise."""
-    if backend_name != "ollama_local" or not cfg.has_permission("notes_read"):
+    """Budgeted vault excerpts for a loopback endpoint only; '' else."""
+    if not cfg.has_permission("notes_read") \
+            or not _private_context_allowed(cfg, backend_name):
+        if cfg.has_permission("notes_read"):
+            out.verbose_line(
+                "notes context: withheld "
+                f"(endpoint {cfg.base_url} is "
+                f"{endpoint_label(cfg.base_url)}, not loopback)")
         return ""
     try:
         block = KnowledgeNotesPlugin().context(cfg, prompt, max_chars=2000)
     except (PermissionError, ValueError, OSError):
         return ""
     if block:
-        out.verbose_line("notes context: vault excerpts included (local only)")
+        out.verbose_line(
+            "notes context: vault excerpts included "
+            f"(loopback endpoint {cfg.base_url})")
         return f"\n--- notes context (cite filenames) ---\n{block}\n"
     return ""
 
@@ -429,6 +454,39 @@ def run_prompt(prompt: str, targets: list[Path], cfg: Config, out: Output,
                         dry_run=dry_run)
         _record(metrics, planned, code)
         record_turn(session, prompt, code=code)
+        out.summary(metrics)
+        return metrics
+    # Tool-calling loop first when the backend supports it: model
+    # proposes tool calls (built-ins + MCP), aia gates + executes.
+    # None means unavailable -> JSON-plan loop below, unchanged.
+    from .tools import build_registry
+    registry = build_registry(cfg)
+    try:
+        tool_result = run_tool_loop(
+            prompt, targets, cfg, out,
+            backend or load_backend(route_info.backend, cfg),
+            route_info.model, registry,
+            context=(render_context(session) if session else "")
+            + _notes_context(prompt, cfg, route_info.backend, out),
+            allow_private=_private_context_allowed(cfg, route_info.backend),
+            dry_run=dry_run, input_fn=input_fn)
+    except (OllamaUnavailable, ModelNotFoundError) as exc:
+        out.error(str(exc))
+        metrics.failed += 1
+        record_turn(session, prompt, code=1)
+        out.summary(metrics)
+        return metrics
+    except Exception:  # noqa: BLE001 -- stub/unknown backend
+        tool_result = None  # stub/unknown backend: JSON loop reports it
+    finally:
+        registry.close()
+    if tool_result is not None:
+        metrics.planned += tool_result.planned
+        metrics.applied += tool_result.applied
+        metrics.failed += tool_result.failed
+        metrics.skipped += tool_result.skipped
+        record_turn(session, prompt, tool_result.summary,
+                    code=0 if tool_result.failed == 0 else 1)
         out.summary(metrics)
         return metrics
     # Agent loop: plan -> gate -> execute -> observe -> next step,

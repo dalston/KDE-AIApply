@@ -125,10 +125,25 @@ class DaemonServer:
                 "sessions": len(self.store.list_sessions()),
                 "uptime_s": round(time.time() - self.started, 1)}))
         elif kind == "plugins":
-            tools = [{"name": t.name, "description": t.description}
-                     for t in self.registry.tools_for(self.cfg)]
+            # Qualified model-callable tools (built-ins + MCP); MCP
+            # servers start for discovery here and shut down after.
+            from ..agent import _private_context_allowed
+            from ..tools import build_registry
+            registry = build_registry(self.cfg)
+            try:
+                specs = registry.specs(
+                    self.cfg,
+                    _private_context_allowed(self.cfg, self.cfg.backend))
+                tools = [{"name": s.name, "provider": s.provider,
+                          "risk": s.risk.value,
+                          "description": s.description} for s in specs]
+                errors = list(registry.errors)
+            finally:
+                registry.close()
             self._send(conn, lock, Event("result", "plugins", {
-                "plugins": self.registry.names(), "tools": tools}))
+                "plugins": self.registry.names(),
+                "mcp_servers": sorted(self.cfg.mcp_servers),
+                "tools": tools, "tool_errors": errors}))
         elif kind == "prompt":
             self._prompt(conn, reader, lock, request)
         elif kind == "shutdown":

@@ -96,6 +96,40 @@ No job-application features, by design.
   `tests/test_streaming_conversation_daemon.py`
 - Still open from Slice 3: D-Bus/HTTP-SSE transports, session diffs.
 
+## Built (tool calls + MCP + loopback privacy, Dec 20, 2026)
+- Loopback privacy fix: automatic notes context gated on the parsed
+  `base_url` host being loopback (`lib/endpoint.py`), not the backend
+  name -- `ollama_local` at a Tailscale/LAN address is remote and gets
+  no vault excerpts; labels say loopback/remote honestly. Private
+  tools (notes, clipboard get) are hidden from remote endpoints.
+- Tool calling wired into the agent loop (`lib/tool_loop.py`): Ollama
+  `/api/chat` tools, model proposes, approval gate + local execution,
+  results fed back; destructive intent guard and dry-run apply;
+  models without tool support fall back to JSON plans. Streaming
+  think-retry added (non-streaming already had it).
+- MCP stdio integration as plugin architecture: `tools/provider.py`
+  (ToolProvider/ToolSpec/ToolRegistry shared by built-ins and MCP),
+  `tools/mcp_client.py` (stdlib JSON-RPC, paginated tools/list,
+  timeouts, clean shutdown), `tools/mcp_provider.py` (namespacing,
+  annotation risk, per-server/per-tool approval). Config:
+  `[tools]`, `[mcp.servers.<name>]`. CLI: `aia tools`, `aia mcp`,
+  `/tools`, `/mcp`; daemon plugins response carries qualified tools.
+- Vibe-coding guides: `docs/architecture-map.md`,
+  `docs/mcp-servers.md`, `docs/adding-a-tool-plugin.md`.
+- Tests: `test_endpoint_privacy.py`, `test_tool_loop.py`,
+  `test_mcp.py` (fake stdio server fixture -- real pipes/JSON-RPC,
+  fake tools), `test_ollama_tools.py` (mock HTTP). NOT yet verified:
+  live Ollama tool calling with a real model, and any real
+  third-party MCP server -- both are workstation checks below.
+
+## Workstation checks still owed
+- Real Ollama model tool calling end to end (e.g. qwen2.5:7b /
+  gpt-oss) incl. approval gate in CLI + shell + daemon.
+- A real MCP server via config (e.g. filesystem server via npx):
+  `aia mcp` discovery, one gated call, clean shutdown.
+- Remote-endpoint privacy on the real setup: base_url at the Z2 over
+  Tailscale, confirm no notes context / private tools offered.
+
 ## Planned — Slice 4 (KDE Plasma 6 GUI, Dolphin & Plasmoid)
 - GUI (`aia --gui`, PySide6 — LGPL, free, no licence cost; PyQt6 is NOT
   a dependency), Markdown view with syntax highlighting and per-fence

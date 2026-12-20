@@ -74,6 +74,9 @@ class PluginRegistry:
     def names(self) -> list[str]:
         return sorted(self._plugins)
 
+    def plugins(self) -> list[Plugin]:
+        return [self._plugins[name] for name in self.names()]
+
     def tools_for(self, cfg: Config) -> list[ToolDef]:
         out: list[ToolDef] = []
         for plugin in self._plugins.values():

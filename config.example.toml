@@ -5,6 +5,10 @@
 [llm]
 default_backend = "ollama_local"
 default_model = "qwen2.5:7b"
+# Privacy: automatic notes/clipboard context is sent ONLY when this
+# URL's host is loopback (localhost / 127.0.0.1 / ::1), whatever the
+# backend is named. Point it at a LAN/Tailscale Ollama and that
+# context is withheld automatically; `aia doctor` shows which.
 base_url = "http://localhost:11434"
 keep_alive = "5m"
 context_size = 8192
@@ -49,6 +53,7 @@ system_lookup = true
 notes_read = true
 doc_export = true
 network_llm = false  # local-only by default; remote backends need this true
+mcp_tools = true     # allow configured MCP servers' tools to be offered
 
 [scope]
 # Home directory by default. Relative entries are resolved against $HOME.
@@ -72,6 +77,30 @@ enabled = false
 
 [agent]
 max_steps = 5  # plan/execute/observe rounds (--max-steps, /steps)
+
+[tools]
+# Model tool calling (Ollama /api/chat): the model proposes calls to
+# built-in plugin tools + MCP tools; aia gates and executes locally.
+# Models without tool support fall back to JSON plans automatically.
+enabled = true
+# Approval: "mutating" (default: read-only runs, the rest gates),
+# "always" (every call gates), "never" (no gate; card still shown).
+# --auto-approve and --dry-run keep their usual meaning either way.
+approval = "mutating"
+
+# MCP servers: one table per server, stdio transport. Adding a server
+# is config only -- no code. Tools appear namespaced as
+# mcp_<server>__<tool>. See docs/mcp-servers.md.
+# [mcp.servers.filesystem]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "~/Documents"]
+# env = { SOME_TOKEN = "${SOME_TOKEN}" }  # ${VAR} from environment
+# cwd = "~"
+# timeout_seconds = 30
+# approval = "mutating"        # per-server override of [tools] approval
+# auto_approve_tools = ["read_file"]      # unqualified tool names
+# always_approve_tools = ["write_file"]
+# enabled = true
 
 [shell]
 editing_mode = "vi"  # vi (default) or emacs; ~/.inputrc set editing-mode wins

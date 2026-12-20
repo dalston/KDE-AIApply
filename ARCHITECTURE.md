@@ -9,12 +9,13 @@ the matching test file.
 
 | Layer | Where | Contract |
 |---|---|---|
-| Libraries | `src/ai_apply/lib/` | `events` (Event/EventSink), `streaming` (stream_or_generate), `conversation` (record_turn/render_context). Frontend-agnostic, no printing. |
+| Libraries | `src/ai_apply/lib/` | `events`, `streaming`, `conversation`, `endpoint` (loopback privacy), `tool_loop` (model proposes, aia gates+executes). Frontend-agnostic, no printing. |
+| Tools | `src/ai_apply/tools/` | `provider.py` (ToolProvider/ToolSpec/ToolRegistry), `mcp_client.py` (stdio JSON-RPC), `mcp_provider.py`, `shell_provider.py`. Built-ins + MCP share one registry; guides in `docs/`. |
 | Core | `agent.py`, `planner.py`, `executor.py`, `router.py` | `run_prompt()` is the one entry: answer / write-file / plan-execute-observe loop. Intent guard + approval gate live here; never bypass. |
 | Config/scope | `config.py` | TOML + env, permissions, home scope, sensitive paths. |
 | Output | `output.py` | Badges/colours for terminals; `sink=` emits Events for daemon/GUI; `quiet=` events only. |
 | Plugins | `src/ai_apply/plugins/` | Subclass `Plugin`, declare tools/permissions/risk, register in `default_registry()`. Permission check before work. |
-| LLM backends | `src/ai_apply/llm/` | `generate`/`stream`/`chat_with_tools` (base.py). Local Ollama full; remote are stubs. Notes context: local only. |
+| LLM backends | `src/ai_apply/llm/` | `generate`/`stream`/`chat_with_tools` (base.py); `supports_tools` + `ToolsUnsupportedError` drive tool-loop vs JSON-plan fallback. Notes context: loopback endpoints only. |
 | Shell | `shell.py` | `/` commands + `@{file}` menu, readline vi/emacs. Slash command = one entry in `SLASH_COMMANDS` + one dispatch branch. |
 | Daemon | `src/ai_apply/daemon/` | `protocol.py` (JSON lines, v1), `server.py` (aiad), `client.py` (frontends), `cli.py` (`aiad`, `aia daemon …`). |
 | Sessions | `session_store.py` | JSON sessions: turns (conversation), working sets, audit. Shared by CLI/shell/daemon via session id. |
@@ -25,7 +26,12 @@ the matching test file.
 - **Plugin**: new file in `plugins/`, register in
   `plugins/__init__.py:default_registry()`, CLI subcommand in
   `cli.py` + slash command in `shell.py`, tests in `tests/`.
-  It appears in `aia daemon status`/plugins automatically.
+  Its tools reach the model automatically via BuiltinPluginProvider.
+- **Tool provider / MCP server**: see `docs/adding-a-tool-plugin.md`
+  and `docs/mcp-servers.md`. An MCP server is config only
+  (`[mcp.servers.<name>]`); a built-in provider is one module
+  implementing `ToolProvider`, registered in `tools/__init__.py`.
+  Map + invariants: `docs/architecture-map.md`.
 - **LLM backend**: implement the `llm/base.py` surface, wire in
   `router.py:load_backend`. Streaming is optional —
   `lib.streaming` falls back to `generate`.
@@ -45,7 +51,9 @@ the matching test file.
 3. Approval gate before every mutation; auto-approve still shows
    the card. Permissions/scope/dry-run always apply.
 4. Trash by default; home scope; `~/.ssh`, `~/.gnupg`, `.git` excluded.
-5. Notes/vault context goes to the local backend only.
+5. Notes/vault/clipboard context goes to loopback endpoints only
+   (`lib/endpoint.py` parses base_url; backend names never decide).
+   Private tools are hidden from remote endpoints entirely.
 6. aiad socket 0600 same-user; audit log records prompts/approvals.
 
 ## Daemon protocol (v1)

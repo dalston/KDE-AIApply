@@ -19,8 +19,14 @@ DEFAULT_PERMISSIONS: dict[str, bool] = {
     "exec_oneliner": True, "exec_script": True,
     "clipboard_read": True, "clipboard_write": True,
     "system_lookup": True, "notes_read": True, "doc_export": True,
-    "network_llm": False,
+    "network_llm": False, "mcp_tools": True,
 }
+
+# Tool approval modes ([tools] approval, per-MCP-server override):
+#   "mutating" (default) read-only tools run, everything else gates
+#   "always"             every tool call gates, reads included
+#   "never"              no gate (explicit user choice; card still shown)
+APPROVAL_MODES = ("mutating", "always", "never")
 
 # Sensitive paths excluded from scope unless explicitly allowed in config.
 DEFAULT_EXCLUDED = ["~/.ssh", "~/.gnupg", "~/.aws", "~/.config/aia", ".git"]
@@ -49,6 +55,32 @@ def default_data_dir() -> Path:
 
 
 @dataclass
+class McpServerConfig:
+    """One ``[mcp.servers.<name>]`` table: a stdio MCP server.
+
+    ``command`` is an argv list (a plain string in TOML becomes one
+    element -- no shell splitting, ever). ``env`` values may reference
+    ``${VAR}`` from the process environment so secrets stay out of the
+    config file. ``approval`` overrides ``[tools] approval`` for this
+    server; the tool lists name *unqualified* MCP tool names.
+    """
+    name: str
+    command: list[str] = field(default_factory=list)
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    cwd: str = ""
+    enabled: bool = True
+    timeout_seconds: int = 30
+    approval: str = ""  # "" = inherit [tools] approval
+    auto_approve_tools: list[str] = field(default_factory=list)
+    always_approve_tools: list[str] = field(default_factory=list)
+
+    @property
+    def argv(self) -> list[str]:
+        return [*self.command, *self.args]
+
+
+@dataclass
 class Config:
     model: str = DEFAULT_MODEL
     backend: str = "ollama_local"
@@ -74,6 +106,9 @@ class Config:
     notes_dirs: list[Path] = field(default_factory=list)
     specialist_backend: str = ""
     specialist_model: str = ""
+    tools_enabled: bool = True  # model tool-calling path ([tools] enabled)
+    tools_approval: str = "mutating"
+    mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     raw: dict = field(default_factory=dict)
 
     @property
@@ -110,6 +145,50 @@ def _resolve_list(values: list[str]) -> list[Path]:
             p = Path.home() / p
         out.append(p)
     return out
+
+
+def _approval_mode(value: object, where: str) -> str:
+    mode = str(value).strip().lower()
+    if mode not in APPROVAL_MODES:
+        raise ValueError(
+            f"{where} must be one of {', '.join(APPROVAL_MODES)}; "
+            f"got {value!r}")
+    return mode
+
+
+def _str_list(value: object) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(v) for v in value]  # type: ignore[union-attr]
+
+
+def _mcp_servers(mcp: dict) -> dict[str, McpServerConfig]:
+    """Parse ``[mcp.servers.<name>]`` tables; bad shapes fail loudly
+    at load time, not mid-conversation."""
+    servers: dict[str, McpServerConfig] = {}
+    for name, vals in (mcp.get("servers", {}) or {}).items():
+        if not isinstance(vals, dict):
+            raise ValueError(f"[mcp.servers.{name}] must be a table")  # noqa: TRY004
+        approval = str(vals.get("approval", "")).strip().lower()
+        if approval:
+            approval = _approval_mode(approval,
+                                      f"[mcp.servers.{name}] approval")
+        servers[str(name)] = McpServerConfig(
+            name=str(name),
+            command=_str_list(vals.get("command")),
+            args=_str_list(vals.get("args")),
+            env={str(k): str(v)
+                 for k, v in (vals.get("env", {}) or {}).items()},
+            cwd=str(vals.get("cwd", "")),
+            enabled=parse_bool(vals.get("enabled", True)),
+            timeout_seconds=max(1, int(vals.get("timeout_seconds", 30))),
+            approval=approval,
+            auto_approve_tools=_str_list(vals.get("auto_approve_tools")),
+            always_approve_tools=_str_list(vals.get("always_approve_tools")),
+        )
+    return servers
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -150,6 +229,11 @@ def load_config(path: str | Path | None = None) -> Config:
     cfg.specialist_model = str(routing.get("specialist_model", ""))
     agent = data.get("agent", {})
     cfg.max_steps = max(1, int(agent.get("max_steps", 5)))
+    tools = data.get("tools", {})
+    cfg.tools_enabled = parse_bool(tools.get("enabled", True))
+    cfg.tools_approval = _approval_mode(tools.get("approval", "mutating"),
+                                        "[tools] approval")
+    cfg.mcp_servers = _mcp_servers(data.get("mcp", {}))
     shell = data.get("shell", {})
     mode = str(shell.get("editing_mode", "vi")).lower()
     cfg.editing_mode = "emacs" if mode.startswith("e") else "vi"

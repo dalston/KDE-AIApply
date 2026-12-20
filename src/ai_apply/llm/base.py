@@ -23,6 +23,11 @@ class BackendNotConfigured(RuntimeError):
     """A stub / remote backend was selected but is not configured."""
 
 
+class ToolsUnsupportedError(RuntimeError):
+    """The backend/model cannot do tool calling. The agent loop falls
+    back to the JSON-plan path instead of failing the prompt."""
+
+
 @dataclass
 class ModelInfo:
     name: str
@@ -38,11 +43,13 @@ class LLMMessage:
     role: str  # system | user | assistant | tool
     content: str
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    tool_name: str = ""  # for role="tool": which tool produced this
 
 
 class LLMBackend(ABC):
     name: str = "base"
     is_local: bool = True
+    supports_tools: bool = False  # chat_with_tools is real, not a fallback
 
     @abstractmethod
     def list_models(self) -> list[ModelInfo]:
@@ -59,7 +66,9 @@ class LLMBackend(ABC):
 
     def chat_with_tools(self, messages: list[LLMMessage],
                         tools: list[dict[str, Any]],
-                        model: str | None = None) -> LLMMessage:
-        """Default: no tool calling, fall back to a plain generate."""
-        prompt = "\n".join(f"{m.role}: {m.content}" for m in messages)
-        return LLMMessage(role="assistant", content=self.generate(prompt, model=model))
+                        model: str | None = None,
+                        **kwargs: Any) -> LLMMessage:
+        """Default: no tool calling. Raises ToolsUnsupportedError so
+        the agent loop falls back to the JSON-plan path cleanly."""
+        raise ToolsUnsupportedError(
+            f"backend {self.name!r} does not support tool calling")

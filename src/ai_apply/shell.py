@@ -48,6 +48,8 @@ SLASH_COMMANDS: dict[str, str] = {
     "/whoami": "current user + groups",
     "/export": "/export <input> <output> [--force]",
     "/doctor": "environment checks",
+    "/tools": "model-callable tools (built-in + MCP)",
+    "/mcp": "configured MCP servers + their tools",
     "/session": "show session id",
     "/mode": "/mode [vi|emacs] -- readline editing mode (default vi)",
     "/steps": "/steps [n] -- agent loop max rounds",

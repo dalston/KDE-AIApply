@@ -16,6 +16,8 @@ Usage:
     aia getent <database> [key]            # passwd|group|hosts|services|...
     aia whoami                             # current user + groups
     aia export <input> <output> [--force]  # md|txt|html native, pdf|odt|docx via pandoc
+    aia tools                              # model-callable tools (built-in + MCP)
+    aia mcp                                # configured MCP servers + their tools
     aia doctor                             # environment checks
     aia --gui                              # planned Slice 4, not built yet
 
@@ -137,6 +139,13 @@ def _doctor(cfg: Config, out: Output) -> int:
     except OllamaUnavailable as exc:
         out.warn(str(exc))
     out.line(f"config model: {cfg.model}  backend: {cfg.backend}")
+    from .lib.endpoint import endpoint_label
+    out.line(f"endpoint: {cfg.base_url} ({endpoint_label(cfg.base_url)}"
+             + ("" if endpoint_label(cfg.base_url) == "loopback"
+                else "; notes/clipboard context withheld") + ")")
+    out.line(f"tools: {'enabled' if cfg.tools_enabled else 'disabled'}"
+             f" approval={cfg.tools_approval}"
+             f" mcp_servers={sorted(cfg.mcp_servers) or 'none'}")
     out.line(f"vaults found: {cfg.existing_vaults or 'none'}")
     clip = PlasmaClipboardPlugin().status(cfg)
     out.line(f"clipboard: session={clip['session']} "
@@ -246,6 +255,37 @@ def _export(cfg: Config, out: Output, argv: list[str], force: bool) -> int:
     return 0
 
 
+def _tools(cfg: Config, out: Output, mcp_only: bool = False) -> int:
+    """aia tools / aia mcp: what the model can call, from where, gated how.
+    MCP servers are started for discovery, then shut down."""
+    from .agent import _private_context_allowed
+    from .tools import build_registry
+    registry = build_registry(cfg)
+    try:
+        specs = registry.specs(
+            cfg, _private_context_allowed(cfg, cfg.backend))
+        for error in registry.errors:
+            out.warn(f"tool provider unavailable: {error}")
+        shown = 0
+        for spec in sorted(specs, key=lambda s: s.name):
+            if mcp_only and not spec.provider.startswith("mcp_"):
+                continue
+            gate = "gate" if spec.needs_approval(cfg) else "auto"
+            out.event("tool", name=spec.name, provider=spec.provider,
+                      risk=spec.risk.value, approval=gate,
+                      description=spec.description)
+            out.line(f"{spec.name}  [{spec.risk.value}/{gate}]  "
+                     f"{spec.description}")
+            shown += 1
+        if mcp_only and not cfg.mcp_servers:
+            out.line("no MCP servers configured; add [mcp.servers.<name>] "
+                     "to config.toml (see docs/mcp-servers.md)")
+        out.line(f"{shown} tool(s)")
+        return 0
+    finally:
+        registry.close()
+
+
 def _shell(cfg: Config, out: Output, session, store: SessionStore) -> int:
     """aia shell (default with no prompt): / commands + @file menu."""
     from .shell import Shell
@@ -258,6 +298,8 @@ def _shell(cfg: Config, out: Output, session, store: SessionStore) -> int:
             cfg, out, [a for a in argv if a != "--force"],
             "--force" in argv),
         "doctor": lambda argv: _doctor(cfg, out),
+        "tools": lambda argv: _tools(cfg, out),
+        "mcp": lambda argv: _tools(cfg, out, mcp_only=True),
     }
     return Shell(cfg, out, session, store, handlers=handlers).run()
 
@@ -318,6 +360,8 @@ def main(argv: list[str] | None = None) -> int:
             return _whoami(cfg, out)
         if args.prompt == "export":
             return _export(cfg, out, args.targets, args.force)
+        if args.prompt in ("tools", "mcp") and not args.targets:
+            return _tools(cfg, out, mcp_only=args.prompt == "mcp")
         if args.prompt in ("list", "search") and args.targets:
             # Direct local subcommand form: aia search PATTERN targets...
             # --list-file / --group still apply to the target list.

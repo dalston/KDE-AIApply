@@ -54,6 +54,23 @@ Planned, not built: daemon, GUI, Plasmoid, Dolphin menu — see `ROADMAP.md`.
   next step, until the model says done (`--max-steps`, `/steps`,
   default 5). Failed steps are fed back for a corrected attempt;
   malformed JSON gets one repair retry
+- Tool calling (Dec 20, 2026): action prompts first run a tool loop
+  (Ollama `/api/chat` tools) -- the model proposes calls to built-in
+  plugin tools (filesystem, notes, clipboard, getent, exporter, gated
+  shell one-liner) and MCP server tools, aia approves and executes
+  locally. Read-only tools run ungated by default, mutating tools
+  gate like shell plans (`[tools] approval`). Models without tool
+  support fall back to JSON plans automatically. `aia tools` lists
+  the registry
+- MCP servers: add one `[mcp.servers.<name>]` table to config.toml
+  (stdio command/args/env) and its tools appear namespaced
+  `mcp_<server>__<tool>`, approval-gated per server/tool. No code.
+  See `docs/mcp-servers.md`; `aia mcp` verifies discovery
+- Loopback privacy: automatic vault/clipboard context is sent only
+  when `base_url` actually points at loopback (localhost/127.0.0.1/
+  ::1), whatever the backend is named -- a Tailscale/LAN Ollama gets
+  no private context, and private tools are hidden from it.
+  `aia doctor` shows the endpoint classification
 - Session store with named working sets (`@last`, `@set1`) for
   multi-turn inspect-then-act
 - Notes: `aia notes search <query>` (ranked, `#tag` terms work),
@@ -124,6 +141,9 @@ Default vaults: `~/Documents/notes/Artham`, `~/Documents/notes`
 None chosen yet. See `docs/license-suggestions.md` (MIT recommended).
 
 ## Docs
+- `docs/architecture-map.md` — module map, prompt flow, invariants
+- `docs/mcp-servers.md` — add/configure an MCP server (config only)
+- `docs/adding-a-tool-plugin.md` — write a tool provider, worked example
 - `AI_README.md` — full vision, spec, and vibe-coding guidelines
 - `ROADMAP.md` — what is built, what is planned, and the future ideas
   (daemon, GUI, Plasmoid, Dolphin, AppImage, farming tasks out to

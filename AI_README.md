@@ -16,7 +16,8 @@ No job-application features exist in this project, by design.
 `aia [prompt] [targets...]`; `--list-file`, `--group` (repeatable),
 `--resume <id>`, `--verbose`/`-v`, `--json`, `--dry-run`, `--model`,
 `--backend`, `--local`, `--config`, `--version`, `--gui` (planned).
-Subcommands: `aia list`, `aia search <pattern>`, `aia doctor`.
+Subcommands: `aia list`, `aia search <pattern>`, `aia doctor`,
+`aia tools`, `aia mcp` (model-callable tool registry).
 REPL when no prompt is given. Stdin is piped into the prompt.
 
 ### INI list syntax
@@ -30,8 +31,20 @@ base URL, keep-alive, context, timeout), `[llm.<remote>]` stubs,
 `[routing]` (specialist backend/model), `[permissions]` (global),
 `[plugins.<name>]` (explicit overrides), `[scope]` (allowed roots,
 excluded paths, approval, trash), `[notes]` (vaults, notes dirs),
-`[clipboard]` (Wayland preferred), `[daemon]` (Slice 3).
+`[clipboard]` (Wayland preferred), `[daemon]`, `[tools]`
+(tool calling + approval mode), `[mcp.servers.<name>]` (stdio MCP
+servers, config-only integration; docs/mcp-servers.md).
 Env overrides: `AIA_VERBOSE`, `AIA_DEBUG`, `AIA_CONFIG`, `AIA_MODEL`.
+
+### Tool calling & MCP (Dec 20, 2026)
+Action prompts run a tool-calling loop first when the backend
+supports it (Ollama `/api/chat` tools): the model proposes calls,
+aia gates (mutating) and executes locally, results feed back.
+Built-in plugin tools and MCP server tools share one ToolProvider
+registry (`src/ai_apply/tools/`), namespaced `<provider>__<tool>`.
+Models without tool support fall back to JSON plans. Automatic
+private context (vault/clipboard) is loopback-endpoint-only,
+decided by parsing `base_url`, never by backend name.
 
 ### Permission inheritance matrix
 Global permissions are the ceiling. A plugin's effective permissions are

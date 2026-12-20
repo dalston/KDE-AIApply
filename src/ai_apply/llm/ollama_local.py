@@ -26,6 +26,7 @@ from .base import (
     ModelInfo,
     ModelNotFoundError,
     OllamaUnavailable,
+    ToolsUnsupportedError,
 )
 
 
@@ -75,8 +76,12 @@ def _request(url: str, payload: dict[str, Any] | None, timeout: int,
 
 
 class OllamaLocalBackend(LLMBackend):
+    # The name is historical: base_url may point at a LAN/Tailscale
+    # Ollama. Privacy decisions use lib.endpoint.is_loopback_url on
+    # the actual URL, never this name or is_local.
     name = "ollama_local"
     is_local = True
+    supports_tools = True
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -152,36 +157,55 @@ class OllamaLocalBackend(LLMBackend):
         return self._stream(prompt, model, self._think(kwargs))
 
     def _stream(self, prompt: str, model: str, think: bool = False) -> Iterator[str]:
-        payload = {
-            "model": model,
-            "prompt": prompt,
-            "stream": True,
-            "think": think,
-            "keep_alive": self.cfg.keep_alive,
-            "options": {"num_ctx": self.cfg.context_size},
-        }
-        data = json.dumps(payload).encode()
-        req = urllib.request.Request(
-            f"{self.base_url}/api/generate", data=data,
-            headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=self.cfg.timeout_seconds) as resp:
-                for line in resp:
-                    if not line.strip():
-                        continue
-                    chunk = json.loads(line.decode("utf-8"))
-                    if text := chunk.get("response"):
-                        yield text
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise ModelNotFoundError(
-                    f"Ollama model not found: {model}. "
-                    f"Pull it with `ollama pull {model}`.") from exc
-            raise OllamaUnavailable(
-                f"Ollama at {self.base_url} returned HTTP {exc.code}.") from exc
-        except urllib.error.URLError as exc:
-            raise OllamaUnavailable(
-                _unreachable_message(self.base_url)) from exc
+        # Same think-retry as _post: a model/harness that rejects
+        # "think" gets one retry without it -- but only if nothing
+        # has been yielded yet, so tokens never duplicate.
+        yielded = False
+        for attempt in range(2):
+            payload: dict[str, Any] = {
+                "model": model,
+                "prompt": prompt,
+                "stream": True,
+                "keep_alive": self.cfg.keep_alive,
+                "options": {"num_ctx": self.cfg.context_size},
+            }
+            if attempt == 0:
+                payload["think"] = think
+            data = json.dumps(payload).encode()
+            req = urllib.request.Request(
+                f"{self.base_url}/api/generate", data=data,
+                headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(
+                        req, timeout=self.cfg.timeout_seconds) as resp:
+                    for line in resp:
+                        if not line.strip():
+                            continue
+                        chunk = json.loads(line.decode("utf-8"))
+                        if text := chunk.get("response"):
+                            yielded = True
+                            yield text
+                return
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    detail = str(json.loads(
+                        exc.read().decode("utf-8")).get("error", ""))
+                except Exception:  # noqa: BLE001 -- error body is best-effort
+                    detail = ""
+                if exc.code == 404:
+                    raise ModelNotFoundError(
+                        f"Ollama model not found: {model}. "
+                        f"Pull it with `ollama pull {model}`.") from exc
+                if attempt == 0 and not yielded \
+                        and "think" in detail.lower():
+                    continue
+                raise OllamaUnavailable(
+                    f"Ollama at {self.base_url} returned HTTP {exc.code}"
+                    + (f": {detail}" if detail else ".")) from exc
+            except urllib.error.URLError as exc:
+                raise OllamaUnavailable(
+                    _unreachable_message(self.base_url)) from exc
 
     def chat_with_tools(self, messages: list[LLMMessage],
                         tools: list[dict[str, Any]],
@@ -190,14 +214,35 @@ class OllamaLocalBackend(LLMBackend):
         self._ensure_model(model)
         payload = {
             "model": model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "messages": [_chat_message(m) for m in messages],
             "tools": tools,
             "stream": False,
             "think": self._think(kwargs),
             "keep_alive": self.cfg.keep_alive,
             "options": {"num_ctx": self.cfg.context_size},
         }
-        data = self._post("/api/chat", payload)
+        try:
+            data = self._post("/api/chat", payload)
+        except OllamaUnavailable as exc:
+            # Ollama answers 400 "model does not support tools" for
+            # models without a tool template: that is a capability
+            # gap, not an outage -- let the loop fall back to plans.
+            if "tool" in str(exc).lower():
+                raise ToolsUnsupportedError(
+                    f"model {model!r} does not support tool calling; "
+                    "falling back to JSON plans") from exc
+            raise
         msg = data.get("message", {})
         return LLMMessage(role="assistant", content=str(msg.get("content", "")),
                           tool_calls=list(msg.get("tool_calls", [])))
+
+
+def _chat_message(message: LLMMessage) -> dict[str, Any]:
+    """LLMMessage -> Ollama /api/chat message, tool calls included."""
+    out: dict[str, Any] = {"role": message.role,
+                           "content": message.content}
+    if message.tool_calls:
+        out["tool_calls"] = message.tool_calls
+    if message.role == "tool" and message.tool_name:
+        out["tool_name"] = message.tool_name
+    return out
