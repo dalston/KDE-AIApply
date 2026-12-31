@@ -8,11 +8,20 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-DEFAULT_MODEL = "qwen2.5:7b"
-DEFAULT_BASE_URL = "http://localhost:11434"
+from .lib.endpoints import (
+    DEFAULT_BASE_URL,
+    DEFAULT_MODEL,
+    EndpointConfig,
+    build_endpoints,
+    default_endpoints,
+)
+
+__all__ = ["Config", "EndpointConfig", "McpServerConfig",
+           "default_endpoints", "load_config", "parse_bool"]
+
 
 DEFAULT_PERMISSIONS: dict[str, bool] = {
     "fs_read": True, "fs_write": True, "fs_create": True, "fs_delete": True,
@@ -109,7 +118,63 @@ class Config:
     tools_enabled: bool = True  # model tool-calling path ([tools] enabled)
     tools_approval: str = "mutating"
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
+    endpoints: dict[str, EndpointConfig] = field(
+        default_factory=default_endpoints)
+    endpoint_name: str = "local"  # active endpoint (see select_endpoint)
     raw: dict = field(default_factory=dict)
+
+    def endpoint_for(self, name: str | None) -> EndpointConfig | None:
+        """Endpoint by name (``ollama_local`` aliases ``local``), or None
+        for legacy stub backends. ``local`` reflects current
+        base_url/model so direct field edits stay honoured."""
+        if not name:
+            return None
+        ep = self.endpoints.get(name)
+        if ep is None and name == "ollama_local":
+            ep = self.endpoints.get("local")
+        if ep is None:
+            return None
+        if ep.name == "local" and self.endpoint_name == "local":
+            # Direct base_url/model edits while local is active win;
+            # after switching away, the stored local endpoint is kept
+            # untouched so switching back restores it exactly.
+            return replace(ep, base_url=self.base_url, model=self.model)
+        return ep
+
+    def active_endpoint(self) -> EndpointConfig | None:
+        return self.endpoint_for(self.endpoint_name)
+
+    def select_endpoint(self, name: str,
+                        model: str | None = None) -> EndpointConfig:
+        """Switch the active endpoint, syncing backend/base_url/model
+        (and per-endpoint timeout/context/keep-alive when set).
+        Explicit selection is the user's choice: standby endpoints
+        work; the network_llm gate is enforced at load time."""
+        ep = self.endpoint_for(name)
+        if ep is None:
+            raise ValueError(
+                f"unknown endpoint: {name!r} "
+                f"(have: {sorted(self.endpoints)}; "
+                "add [llm.endpoints.<name>] to config.toml)")
+        if self.endpoint_name == "local" and ep.name != "local":
+            # Preserve any direct local edits before switching away.
+            self.endpoints["local"] = replace(
+                self.endpoints["local"],
+                base_url=self.base_url, model=self.model)
+        self.endpoint_name = ep.name
+        self.backend = "ollama_local" if ep.name == "local" else ep.name
+        self.base_url = ep.base_url
+        if model:
+            self.model = model
+        elif ep.model:
+            self.model = ep.model
+        if ep.timeout_seconds:
+            self.timeout_seconds = ep.timeout_seconds
+        if ep.context_size:
+            self.context_size = ep.context_size
+        if ep.keep_alive:
+            self.keep_alive = ep.keep_alive
+        return self.active_endpoint() or ep
 
     @property
     def existing_vaults(self) -> list[Path]:
@@ -207,6 +272,14 @@ def load_config(path: str | Path | None = None) -> Config:
     cfg.timeout_seconds = int(llm.get("timeout_seconds", 120))
     cfg.think = parse_bool(llm.get("think", False))
     cfg.stream = parse_bool(llm.get("stream", True))
+    cfg.endpoints = build_endpoints(llm, cfg.base_url, cfg.model)
+    # default_endpoint wins; a default_backend naming an endpoint also
+    # selects it. Legacy stub names keep working as backends.
+    default_ep = str(llm.get("default_endpoint", "")).strip()
+    if default_ep:
+        cfg.select_endpoint(default_ep)
+    elif cfg.endpoint_for(cfg.backend) is not None:
+        cfg.select_endpoint(cfg.backend)
     perms = dict(DEFAULT_PERMISSIONS)
     perms.update({k: bool(v) for k, v in data.get("permissions", {}).items()})
     cfg.permissions = perms
@@ -246,6 +319,8 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.debug = True
     if os.environ.get("AIA_THINK") is not None:
         cfg.think = parse_bool(os.environ["AIA_THINK"])
+    if endpoint := os.environ.get("AIA_ENDPOINT"):
+        cfg.select_endpoint(endpoint)
     if model := os.environ.get("AIA_MODEL"):
         cfg.model = model
     if os.environ.get("AIA_MAX_STEPS"):

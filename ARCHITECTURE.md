@@ -15,7 +15,7 @@ the matching test file.
 | Config/scope | `config.py` | TOML + env, permissions, home scope, sensitive paths. |
 | Output | `output.py` | Badges/colours for terminals; `sink=` emits Events for daemon/GUI; `quiet=` events only. |
 | Plugins | `src/ai_apply/plugins/` | Subclass `Plugin`, declare tools/permissions/risk, register in `default_registry()`. Permission check before work. |
-| LLM backends | `src/ai_apply/llm/` | `generate`/`stream`/`chat_with_tools` (base.py); `supports_tools` + `ToolsUnsupportedError` drive tool-loop vs JSON-plan fallback. Notes context: loopback endpoints only. |
+| LLM endpoints | `src/ai_apply/llm/` + `lib/endpoints.py` | Named endpoints (local/z2/custom) resolve via the provider registry (`providers.py`: built-in ollama/openai + entry-point plugin types) to `generate`/`stream`/`chat_with_tools` (base.py). Standby never auto-routes; remote needs `network_llm`; notes context loopback-only. Hooks: `docs/plugin-hooks.md`. |
 | Shell | `shell.py` | `/` commands + `@{file}` menu, readline vi/emacs. Slash command = one entry in `SLASH_COMMANDS` + one dispatch branch. |
 | Daemon | `src/ai_apply/daemon/` | `protocol.py` (JSON lines, v1), `server.py` (aiad), `client.py` (frontends), `cli.py` (`aiad`, `aia daemon …`). |
 | Sessions | `session_store.py` | JSON sessions: turns (conversation), working sets, audit. Shared by CLI/shell/daemon via session id. |
@@ -32,9 +32,12 @@ the matching test file.
   (`[mcp.servers.<name>]`); a built-in provider is one module
   implementing `ToolProvider`, registered in `tools/__init__.py`.
   Map + invariants: `docs/architecture-map.md`.
-- **LLM backend**: implement the `llm/base.py` surface, wire in
-  `router.py:load_backend`. Streaming is optional —
-  `lib.streaming` falls back to `generate`.
+- **Endpoint**: config only (`[llm.endpoints.<name>]`, type
+  ollama/openai). **New endpoint type**: factory
+  `(cfg, endpoint) -> LLMBackend`, register in `llm/providers.py`
+  or ship an `aia.endpoint_providers` entry point — no core change.
+  Streaming optional — `lib.streaming` falls back to `generate`.
+  Full hook map: `docs/plugin-hooks.md`.
 - **Frontend** (GUI/Plasmoid/Dolphin): talk to aiad via
   `daemon/client.py` or the socket protocol directly. Render
   Events; answer `approval_input` by asking the human. Never

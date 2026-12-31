@@ -12,8 +12,11 @@ Planned, not built: daemon, GUI, Plasmoid, Dolphin menu — see `ROADMAP.md`.
   `--group`, stdin piping, `--resume`, `--dry-run`, `--verbose`, `--json`
 - Local-only fast path (no LLM needed): `aia list`, `aia search <pattern>`,
   `aia count`, `aia doctor`
-- Local Ollama backend (`http://localhost:11434`, default model
-  `qwen2.5:7b`, configurable); remote backends are typed stubs
+- Switchable named AI endpoints: local Ollama
+  (`http://localhost:11434`, `qwen2.5:7b`), Steve's Z2 Ollama over
+  Tailscale (standby preset), and any custom Ollama or
+  OpenAI-API-compatible endpoint (`--endpoint`, `/endpoint`,
+  `aia endpoints`); remote endpoints need `network_llm = true`
 - LLM plans: one-liners for single commands, full temp Bash/Python
   scripts for multi-step work (bulk renames, batch transforms) --
   validated, destructive-scanned, shown in full at the approval gate;

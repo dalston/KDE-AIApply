@@ -121,6 +121,7 @@ class DaemonServer:
             self._send(conn, lock, Event("result", "status", {
                 "version": PROTOCOL_VERSION, "pid": os.getpid(),
                 "backend": self.cfg.backend, "model": self.cfg.model,
+                "endpoint": self.cfg.endpoint_name,
                 "plugins": self.registry.names(),
                 "sessions": len(self.store.list_sessions()),
                 "uptime_s": round(time.time() - self.started, 1)}))

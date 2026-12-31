@@ -1,9 +1,13 @@
 # AI Apply example config. Copy to ~/.config/aia/config.toml and edit.
-# Env overrides: AIA_VERBOSE, AIA_DEBUG, AIA_CONFIG, AIA_MODEL, AIA_THINK
+# Env overrides: AIA_VERBOSE, AIA_DEBUG, AIA_CONFIG, AIA_MODEL, AIA_THINK, AIA_ENDPOINT
 # No job-application features exist in this project by design.
 
 [llm]
-default_backend = "ollama_local"
+# Active endpoint: "local" (below), "z2" (preset, standby), or any
+# [llm.endpoints.<name>] table. Switch per run: --endpoint NAME,
+# /endpoint NAME in the shell, or AIA_ENDPOINT. `aia endpoints` lists.
+default_endpoint = "local"
+default_backend = "ollama_local"  # legacy alias; endpoint wins
 default_model = "qwen2.5:7b"
 # Privacy: automatic notes/clipboard context is sent ONLY when this
 # URL's host is loopback (localhost / 127.0.0.1 / ::1), whatever the
@@ -16,10 +20,32 @@ timeout_seconds = 120
 think = false  # passed to the harness (Ollama "think"); --think overrides
 stream = true  # stream answer/write tokens live; --no-stream / /stream
 
+# Named endpoints. Presets local + z2 exist even without tables;
+# a table with the same name overrides the preset. enabled=false =
+# standby: never auto-routed/fallback, explicit selection works.
+# Remote (non-loopback) endpoints need network_llm = true below.
+# Secrets: api_key_env names an env var; keys never go in this file.
+[llm.endpoints.z2]
+type = "ollama"
+base_url = "http://100.79.108.89:11435"  # Steve's Z2 over Tailscale
+model = "gpt-oss:20b"                    # or gpt-oss:120b
+enabled = false                          # standby until selected
+
+# Any OpenAI-API-compatible server (OpenAI, llama.cpp, vLLM, LM
+# Studio, Ollama /v1, a gateway...). base_url may omit /v1.
+# [llm.endpoints.gateway]
+# type = "openai"
+# base_url = "https://llm.example.com/v1"
+# model = "some-model"
+# api_key_env = "GATEWAY_KEY"
+# timeout_seconds = 300   # optional per-endpoint overrides
+# context_size = 32768
+
+# Legacy tables still work: enabling one makes it a real endpoint
+# named remote_ollama / openai.
 [llm.remote_ollama]
 enabled = false
 base_url = ""
-# bearer_token = ""  # do not store secrets here; use env AIA_REMOTE_OLLAMA_TOKEN
 
 [llm.openai]
 enabled = false
@@ -34,7 +60,9 @@ enabled = false
 # api_key_env = "GROK_API_KEY"
 
 [routing]
-# Specialist backend used only for complex tasks, when enabled.
+# Specialist endpoint/backend for complex tasks only. Standby
+# (enabled=false) or remote-without-network_llm specialists are
+# never auto-routed to.
 specialist_backend = ""
 specialist_model = ""
 

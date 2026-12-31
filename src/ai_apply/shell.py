@@ -37,7 +37,8 @@ SLASH_COMMANDS: dict[str, str] = {
     "/status": "show session configuration",
     "/config": "same as /status",
     "/model": "/model [name] -- show or set the model",
-    "/backend": "/backend [name] -- show or set the backend",
+    "/endpoint": "/endpoint [name] -- list endpoints or switch (local|z2|custom)",
+    "/backend": "/backend [name] -- legacy alias for /endpoint",
     "/think": "/think [true|false] -- model thinking (default false)",
     "/verbose": "/verbose [true|false] -- coloured detail output",
     "/auto-approve": "/auto-approve [true|false] -- skip approval gate",
@@ -467,7 +468,8 @@ class Shell:
     def status_lines(self) -> list[str]:
         cfg = self.cfg
         return [
-            f"model: {cfg.model}  backend: {cfg.backend}",
+            (f"endpoint: {cfg.endpoint_name}  model: {cfg.model}  "
+             f"backend: {cfg.backend}"),
             (f"think: {str(cfg.think).lower()}  "
              f"verbose: {str(cfg.verbose).lower()}  "
              f"auto-approve: {str(cfg.auto_approve).lower()}  "
@@ -536,10 +538,29 @@ class Shell:
                 if args:
                     cfg.model = args[0]
                 out.line(f"model: {cfg.model}")
-            elif command == "/backend":
+            elif command in ("/endpoint", "/backend"):
                 if args:
-                    cfg.backend = args[0]
-                out.line(f"backend: {cfg.backend}")
+                    try:
+                        ep = cfg.select_endpoint(args[0])
+                    except ValueError:
+                        cfg.backend = args[0]  # legacy stub name
+                        out.line(f"backend: {cfg.backend} "
+                                 "(legacy; /endpoint lists endpoints)")
+                    else:
+                        from .lib.endpoint import endpoint_label
+                        out.line(
+                            f"endpoint: {ep.name} ({ep.type}, "
+                            f"{endpoint_label(ep.base_url)}) "
+                            f"model: {cfg.model} {ep.base_url}")
+                        if endpoint_label(ep.base_url) != "loopback":
+                            out.line("remote endpoint: notes/clipboard "
+                                     "context withheld; needs "
+                                     "network_llm = true")
+                elif "endpoints" in self.handlers:
+                    self.handlers["endpoints"]([])
+                else:
+                    out.line(f"endpoint: {cfg.endpoint_name} "
+                             f"model: {cfg.model}")
             elif command == "/think":
                 cfg.think = self._toggle("think", cfg.think,
                                          args[0] if args else None)

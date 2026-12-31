@@ -16,13 +16,15 @@ Usage:
     aia getent <database> [key]            # passwd|group|hosts|services|...
     aia whoami                             # current user + groups
     aia export <input> <output> [--force]  # md|txt|html native, pdf|odt|docx via pandoc
+    aia endpoints                          # named AI endpoints (local/z2/custom)
     aia tools                              # model-callable tools (built-in + MCP)
     aia mcp                                # configured MCP servers + their tools
     aia doctor                             # environment checks
     aia --gui                              # planned Slice 4, not built yet
 
 Flags: --verbose/-v (coloured detail), --json, --dry-run, --model,
---backend, --think[=true|false] (default false; passed to the model
+--endpoint NAME (local|z2|custom; --backend is its legacy alias),
+--think[=true|false] (default false; passed to the model
 harness, e.g. Ollama), --auto-approve/-y (skip the approval gate for
 every command/tool-call; permissions and scope still apply),
 --group, --list-file, --resume, --config.
@@ -39,7 +41,6 @@ from .agent import run_prompt
 from .config import Config, load_config, parse_bool
 from .executor import run_plan
 from .llm.base import ModelNotFoundError, OllamaUnavailable
-from .llm.ollama_local import OllamaLocalBackend
 from .output import Metrics, Output
 from .planner import plan
 from .plugins.doc_exporter import DocExporterPlugin
@@ -75,7 +76,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="pass think=true/false to the model harness "
                         "(Ollama); bare --think means true, default false")
     p.add_argument("--model", help="override default Ollama model")
-    p.add_argument("--backend", help="override LLM backend")
+    p.add_argument("--endpoint", metavar="NAME",
+                   help="AI endpoint to use: local, z2, or a "
+                        "[llm.endpoints.<name>] table (aia endpoints)")
+    p.add_argument("--backend", help="legacy alias for --endpoint")
     p.add_argument("--group", action="append", default=[],
                    help="INI group from --list-file (repeatable)")
     p.add_argument("--list-file", help="file with one target/pattern per line")
@@ -128,21 +132,22 @@ def _doctor(cfg: Config, out: Output) -> int:
                shutil.which("pandoc") or "missing (md/txt/html still work)")]
     for name, value in checks:
         out.line(f"{name}: {value}")
+    from .llm.base import BackendNotConfigured
+    from .llm.stubs import load_backend
     try:
-        models = OllamaLocalBackend(cfg).list_models()
-        out.ok(f"ollama: {len(models)} model(s): "
+        models = load_backend(cfg.backend, cfg).list_models()
+        out.ok(f"{cfg.endpoint_name}: {len(models)} model(s): "
                + ", ".join(m.name for m in models))
-        if not any(m.name == cfg.model or m.name == f"{cfg.model}:latest"
-                   for m in models):
-            out.warn(f"config model '{cfg.model}' is not pulled; "
-                     f"run `ollama pull {cfg.model}` or pick one listed above")
-    except OllamaUnavailable as exc:
+        if models and not any(
+                m.name == cfg.model or m.name == f"{cfg.model}:latest"
+                for m in models):
+            out.warn(f"config model '{cfg.model}' is not on endpoint "
+                     f"{cfg.endpoint_name!r}; pick one listed above "
+                     "with --model")
+    except (OllamaUnavailable, BackendNotConfigured, ValueError) as exc:
         out.warn(str(exc))
     out.line(f"config model: {cfg.model}  backend: {cfg.backend}")
-    from .lib.endpoint import endpoint_label
-    out.line(f"endpoint: {cfg.base_url} ({endpoint_label(cfg.base_url)}"
-             + ("" if endpoint_label(cfg.base_url) == "loopback"
-                else "; notes/clipboard context withheld") + ")")
+    _endpoints(cfg, out)
     out.line(f"tools: {'enabled' if cfg.tools_enabled else 'disabled'}"
              f" approval={cfg.tools_approval}"
              f" mcp_servers={sorted(cfg.mcp_servers) or 'none'}")
@@ -151,6 +156,35 @@ def _doctor(cfg: Config, out: Output) -> int:
     out.line(f"clipboard: session={clip['session']} "
              f"read={clip['read_backends'] or 'none'} "
              f"write={clip['write_backends'] or 'none'}")
+    return 0
+
+
+def _endpoints(cfg: Config, out: Output) -> int:
+    """aia endpoints: every named endpoint, honest loopback/remote
+    labels, standby marked, secrets never shown (env name only)."""
+    import os
+
+    from .lib.endpoint import endpoint_label
+    for name in sorted(cfg.endpoints):
+        ep = cfg.endpoint_for(name)
+        assert ep is not None
+        active = "*" if name == cfg.endpoint_name else " "
+        key = ""
+        if ep.api_key_env:
+            present = "set" if os.environ.get(ep.api_key_env) else "unset"
+            key = f"  key_env={ep.api_key_env}({present})"
+        out.event("endpoint", name=name, type=ep.type,
+                  base_url=ep.base_url, model=ep.model,
+                  enabled=ep.enabled, active=name == cfg.endpoint_name,
+                  label=endpoint_label(ep.base_url))
+        out.line(
+            f"{active} {name:<14} {ep.type:<7} {ep.base_url} "
+            f"({endpoint_label(ep.base_url)}) model={ep.model or '-'} "
+            f"{'enabled' if ep.enabled else 'standby'}{key}"
+            + (f"  {ep.description}" if ep.description else ""))
+    out.line("switch: --endpoint NAME | /endpoint NAME in shell | "
+             "default_endpoint in [llm]; remote endpoints need "
+             "network_llm = true under [permissions]")
     return 0
 
 
@@ -298,6 +332,7 @@ def _shell(cfg: Config, out: Output, session, store: SessionStore) -> int:
             cfg, out, [a for a in argv if a != "--force"],
             "--force" in argv),
         "doctor": lambda argv: _doctor(cfg, out),
+        "endpoints": lambda argv: _endpoints(cfg, out),
         "tools": lambda argv: _tools(cfg, out),
         "mcp": lambda argv: _tools(cfg, out, mcp_only=True),
     }
@@ -323,10 +358,14 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"aia --think: {exc}", file=sys.stderr)
             return 2
+    endpoint_choice = args.endpoint or args.backend
+    if endpoint_choice:
+        try:
+            cfg.select_endpoint(endpoint_choice)
+        except ValueError:
+            cfg.backend = endpoint_choice  # legacy stub name
     if args.model:
         cfg.model = args.model
-    if args.backend:
-        cfg.backend = args.backend
     if args.max_steps:
         cfg.max_steps = max(1, args.max_steps)
     if args.no_stream:
@@ -348,6 +387,8 @@ def main(argv: list[str] | None = None) -> int:
                                   else "status")
         if args.prompt in ("doctor",) and not args.targets:
             return _doctor(cfg, out)
+        if args.prompt == "endpoints" and not args.targets:
+            return _endpoints(cfg, out)
         if args.prompt == "notes":
             code = _notes(cfg, out, session, args.targets)
             store.save(session)
@@ -410,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
             return code
         metrics = run_prompt(prompt, targets, cfg, out, session,
                              dry_run=args.dry_run,
-                             backend_override=args.backend,
+                             backend_override=args.endpoint or args.backend,
                              model_override=args.model)
         store.save(session)
         return 3 if metrics.failed else 0

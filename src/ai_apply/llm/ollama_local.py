@@ -20,6 +20,8 @@ import urllib.request
 from typing import Any, Iterator
 
 from ..config import Config
+from ..lib.endpoint import is_loopback_url
+from ..lib.endpoints import EndpointConfig
 from .base import (
     LLMBackend,
     LLMMessage,
@@ -42,10 +44,12 @@ def _unreachable_message(base_url: str) -> str:
 
 
 def _request(url: str, payload: dict[str, Any] | None, timeout: int,
-             base_url: str = "http://localhost:11434") -> Any:
+             base_url: str = "http://localhost:11434",
+             headers: dict[str, str] | None = None) -> Any:
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json"})
+        url, data=data,
+        headers={"Content-Type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -83,13 +87,42 @@ class OllamaLocalBackend(LLMBackend):
     is_local = True
     supports_tools = True
 
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config,
+                 endpoint: EndpointConfig | None = None):
         self.cfg = cfg
-        self.base_url = cfg.base_url.rstrip("/")
+        self.endpoint = endpoint
+        if endpoint is not None:
+            self.name = endpoint.name
+            self.base_url = endpoint.base_url.rstrip("/")
+            self.is_local = is_loopback_url(endpoint.base_url)
+        else:
+            self.base_url = cfg.base_url.rstrip("/")
+
+    @property
+    def _headers(self) -> dict[str, str]:
+        # Optional bearer token from the env var the endpoint names;
+        # never logged. Z2 needs none (Tailscale is the gate).
+        import os
+        env = self.endpoint.api_key_env if self.endpoint else ""
+        token = os.environ.get(env, "") if env else ""
+        return {"Authorization": f"Bearer {token}"} if token else {}
+
+    @property
+    def _req_kwargs(self) -> dict[str, Any]:
+        headers = self._headers
+        return {"headers": headers} if headers else {}
+
+    @property
+    def _default_model(self) -> str:
+        if self.endpoint is not None and self.endpoint.model:
+            return self.endpoint.model
+        return self.cfg.model
 
     def list_models(self) -> list[ModelInfo]:
+        # /api/tags is the health/list probe (Z2 blocks /api/version).
         data = _request(f"{self.base_url}/api/tags", None,
-                        self.cfg.timeout_seconds, self.base_url)
+                        self.cfg.timeout_seconds, self.base_url,
+                        **self._req_kwargs)
         return [ModelInfo(name=m.get("name", ""), is_local=True)
                 for m in data.get("models", [])]
 
@@ -124,7 +157,8 @@ class OllamaLocalBackend(LLMBackend):
     def _post(self, path: str, payload: dict[str, Any]) -> Any:
         try:
             return _request(f"{self.base_url}{path}", payload,
-                            self.cfg.timeout_seconds, self.base_url)
+                            self.cfg.timeout_seconds, self.base_url,
+                            **self._req_kwargs)
         except OllamaUnavailable as exc:
             # Some models/harnesses reject "think" outright; retry once
             # without it rather than failing a working setup.
@@ -132,10 +166,11 @@ class OllamaLocalBackend(LLMBackend):
                 raise
             retry = {k: v for k, v in payload.items() if k != "think"}
             return _request(f"{self.base_url}{path}", retry,
-                            self.cfg.timeout_seconds, self.base_url)
+                            self.cfg.timeout_seconds, self.base_url,
+                            **self._req_kwargs)
 
     def generate(self, prompt: str, model: str | None = None, **kwargs: Any) -> str:
-        model = model or self.cfg.model
+        model = model or self._default_model
         self._ensure_model(model)
         payload = {
             "model": model,
@@ -152,7 +187,7 @@ class OllamaLocalBackend(LLMBackend):
                **kwargs: Any) -> Iterator[str]:
         # Pre-check runs at call time (not on first next()), so a missing
         # model fails fast with the right message.
-        model = model or self.cfg.model
+        model = model or self._default_model
         self._ensure_model(model)
         return self._stream(prompt, model, self._think(kwargs))
 
@@ -174,7 +209,8 @@ class OllamaLocalBackend(LLMBackend):
             data = json.dumps(payload).encode()
             req = urllib.request.Request(
                 f"{self.base_url}/api/generate", data=data,
-                headers={"Content-Type": "application/json"})
+                headers={"Content-Type": "application/json",
+                         **self._headers})
             try:
                 with urllib.request.urlopen(
                         req, timeout=self.cfg.timeout_seconds) as resp:
@@ -210,7 +246,7 @@ class OllamaLocalBackend(LLMBackend):
     def chat_with_tools(self, messages: list[LLMMessage],
                         tools: list[dict[str, Any]],
                         model: str | None = None, **kwargs: Any) -> LLMMessage:
-        model = model or self.cfg.model
+        model = model or self._default_model
         self._ensure_model(model)
         payload = {
             "model": model,

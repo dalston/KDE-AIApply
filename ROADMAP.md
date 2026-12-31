@@ -122,6 +122,49 @@ No job-application features, by design.
   live Ollama tool calling with a real model, and any real
   third-party MCP server -- both are workstation checks below.
 
+## Built (switchable endpoints + plugin hooks, Dec 31, 2026)
+- Named endpoints (`lib/endpoints.py`): presets `local` +
+  `z2` (Steve's Z2 Ollama, 100.79.108.89:11435, gpt-oss:20b,
+  standby `enabled=false`), custom `[llm.endpoints.<name>]` tables
+  (Ollama-native or any OpenAI-API-compatible server, `api_key_env`
+  names the key's env var). Switch: `--endpoint`, `/endpoint`,
+  `AIA_ENDPOINT`, `default_endpoint`; `aia endpoints` lists with
+  loopback/remote labels; doctor health-checks the active endpoint
+  (Ollama `/api/tags`, never `/api/version`).
+- Standby endpoints never auto-route (specialist) and are never a
+  fallback; remote endpoints need `network_llm = true`; private
+  context/private tools remain loopback-Ollama-only. Legacy config
+  (`base_url`, `default_backend`, `[llm.remote_ollama]`,
+  `[llm.openai]` disabled stubs, `--backend`) unchanged.
+- Endpoint provider registry (`llm/providers.py`): endpoint types
+  are factories `(cfg, endpoint) -> LLMBackend`; built-ins
+  ollama/openai, in-process registration, and lazy
+  `aia.endpoint_providers` entry points for plugin types.
+  `docs/plugin-hooks.md` maps every hook (endpoints, providers,
+  ToolProvider/MCP one registry, Plugin, slash/CLI, daemon).
+- Tests: `tests/test_endpoints.py` (12, fake HTTP). NOT yet
+  verified: live Z2 call from the workstation, a real
+  OpenAI-compatible server, entry-point package install.
+
+## Proposed — awaiting David's individual approval (Dec 31, 2026)
+AI-integrated clipboard manager + prompt for OS files / Plasma 6 /
+running programs via D-Bus. Numbered for approve/not-approve;
+nothing here is built until approved item by item.
+1. Klipper history integration (read/search/pin clipboard history)
+2. AI actions on clipboard (summarize/rewrite/extract; gated replace)
+3. Opt-in clipboard watcher (privacy filters, redaction, loopback)
+4. Multi-format clipboard (images/files/URLs) + history plasmoid
+5. Clipboard-to-file/note/export one-step workflows
+6. D-Bus tool provider (allowlisted introspection, gated calls)
+7. Plasma/KWin control tools (windows, activities, notifications)
+8. KRunner + global-hotkey quick prompt (Plasmoid/Dolphin = Slice 4)
+9. File-prompt upgrades (preview diffs, undo journal, @dir context)
+10. App/process inspector + launcher tools
+11. System settings via D-Bus/KConfig (gated, reversible)
+12. Tool/plugin entry-point discovery + lifecycle hooks
+13. Settings UI (endpoints, plugins, permissions)
+14. Session/audit viewer with undo
+
 ## Workstation checks still owed
 - Real Ollama model tool calling end to end (e.g. qwen2.5:7b /
   gpt-oss) incl. approval gate in CLI + shell + daemon.
@@ -147,7 +190,9 @@ No job-application features, by design.
 - Plugin infrastructure to farm tasks out to other local and/or remote
   agentic AIs (local Ollama agents, remote agents) — architecture should
   leave a clean slot for this, but it is not built in Slices 1–4.
-- Remote LLM backends (implement the stubs in `llm/stubs.py` when wanted).
+- Remote LLM backends: done Dec 31, 2026 as named endpoints
+  (above); gemini/grok stubs remain until configured as endpoints
+  or a provider plugin ships.
 
 ## Full 4-surface vision (preserved from the master prompt)
 One daemon (`aiad`) + four frontends (CLI, Qt6 GUI, Plasma 6 Plasmoid,

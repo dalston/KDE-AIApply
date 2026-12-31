@@ -1,10 +1,10 @@
-"""Smart-LLM router: classify intent, pick a backend, fall back to local.
+"""Smart-LLM router: classify intent, pick an endpoint/backend.
 
-Routine / local / privacy-sensitive tasks go to ollama_local. Complex
-multi-file generation, deep architecture, or long-document synthesis go to
-the configured specialist backend when one is enabled; otherwise local.
-Explicit --model / --backend always wins. If the specialist is a stub or
-unreachable, fall back to ollama_local (never fail the run for routing).
+The selected default endpoint (local unless David switched it) takes
+routine work. Complex tasks go to the configured specialist only
+when it is enabled and, if remote, network_llm allows it -- standby
+endpoints are never auto-routed to and nothing silently falls back
+to a remote endpoint. Explicit --endpoint/--backend/--model wins.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 
 from .config import Config
+from .lib.endpoint import is_loopback_url
 
 LOCAL_HINTS = re.compile(
     r"\b(list|find|search|show|count|grep|rename|move|copy|delete|trash|"
@@ -34,19 +35,31 @@ def route(prompt: str, cfg: Config,
           backend_override: str | None = None,
           model_override: str | None = None) -> Route:
     if backend_override:
-        return Route(backend_override, model_override or cfg.model,
-                     f"explicit --backend {backend_override}", True)
+        ep = cfg.endpoint_for(backend_override)
+        model = model_override or (ep.model if ep else "") or cfg.model
+        return Route(backend_override, model,
+                     f"explicit --endpoint {backend_override}", True)
     if model_override:
         return Route(cfg.backend, model_override,
                      f"explicit --model {model_override}", True)
     specialist = cfg.specialist_backend
-    if specialist and (COMPLEX_HINTS.search(prompt) or len(prompt) > LONG_TASK):
-        return Route(specialist, cfg.specialist_model or cfg.model,
-                     "complex task -> specialist backend", True)
+    if specialist and (COMPLEX_HINTS.search(prompt)
+                       or len(prompt) > LONG_TASK):
+        ep = cfg.endpoint_for(specialist)
+        auto_ok = ep is None or (
+            ep.enabled and (is_loopback_url(ep.base_url)
+                            or cfg.has_permission("network_llm")))
+        if auto_ok:
+            model = cfg.specialist_model or (ep.model if ep else "") \
+                or cfg.model
+            return Route(specialist, model,
+                         "complex task -> specialist endpoint", True)
     if LOCAL_HINTS.search(prompt):
-        return Route("ollama_local", cfg.model, "routine/local task -> local LLM", True)
+        return Route(cfg.backend or "ollama_local", cfg.model,
+                     f"routine task -> {cfg.endpoint_name} endpoint",
+                     True)
     return Route(cfg.backend or "ollama_local", cfg.model,
-                 "default backend", True)
+                 f"default endpoint {cfg.endpoint_name}", True)
 
 
 def route_local_only(prompt: str) -> bool:

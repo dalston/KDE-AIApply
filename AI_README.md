@@ -15,8 +15,10 @@ No job-application features exist in this project, by design.
 ### CLI flags
 `aia [prompt] [targets...]`; `--list-file`, `--group` (repeatable),
 `--resume <id>`, `--verbose`/`-v`, `--json`, `--dry-run`, `--model`,
-`--backend`, `--local`, `--config`, `--version`, `--gui` (planned).
+`--endpoint` (`--backend` legacy alias), `--local`, `--config`,
+`--version`, `--gui` (planned).
 Subcommands: `aia list`, `aia search <pattern>`, `aia doctor`,
+`aia endpoints`,
 `aia tools`, `aia mcp` (model-callable tool registry).
 REPL when no prompt is given. Stdin is piped into the prompt.
 
@@ -26,15 +28,21 @@ under `[group_name]` belong to that group; `--group` selects groups,
 omitted runs all. Resolved paths are sorted and deduplicated.
 
 ### config.toml schema
-See `config.example.toml`. Sections: `[llm]` (default backend/model,
-base URL, keep-alive, context, timeout), `[llm.<remote>]` stubs,
+See `config.example.toml`. Sections: `[llm]` (default endpoint/model,
+base URL, keep-alive, context, timeout), `[llm.endpoints.<name>]`
+(named switchable endpoints: presets `local` + `z2` standby, custom
+Ollama or OpenAI-compatible; `api_key_env` names the key's env var),
+legacy `[llm.remote_ollama]`/`[llm.openai]` tables,
 `[routing]` (specialist backend/model), `[permissions]` (global),
 `[plugins.<name>]` (explicit overrides), `[scope]` (allowed roots,
 excluded paths, approval, trash), `[notes]` (vaults, notes dirs),
 `[clipboard]` (Wayland preferred), `[daemon]`, `[tools]`
 (tool calling + approval mode), `[mcp.servers.<name>]` (stdio MCP
 servers, config-only integration; docs/mcp-servers.md).
-Env overrides: `AIA_VERBOSE`, `AIA_DEBUG`, `AIA_CONFIG`, `AIA_MODEL`.
+Env overrides: `AIA_VERBOSE`, `AIA_DEBUG`, `AIA_CONFIG`, `AIA_MODEL`,
+`AIA_ENDPOINT`. Plugin hooks map: `docs/plugin-hooks.md` (endpoint
+providers incl. entry points, tool providers/MCP one registry,
+plugins, slash/CLI, daemon frontends).
 
 ### Tool calling & MCP (Dec 20, 2026)
 Action prompts run a tool-calling loop first when the backend

@@ -178,7 +178,9 @@ class ToolRegistry:
                     self.errors.append(f"{provider.name}: {exc}")
         specs = list(self._specs.values())
         if allow_private is None:
-            allow_private = is_loopback_url(cfg.base_url)
+            ep = cfg.active_endpoint()
+            allow_private = (ep is not None and ep.type == "ollama"
+                             and is_loopback_url(ep.base_url))
         if not allow_private:
             specs = [s for s in specs if not s.private_context]
         return specs

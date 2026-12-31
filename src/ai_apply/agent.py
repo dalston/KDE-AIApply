@@ -65,11 +65,13 @@ SYSTEM_PROMPT = (
 
 def _private_context_allowed(cfg: Config, backend_name: str) -> bool:
     """Automatic private context (vault excerpts) may go only to the
-    Ollama backend *and* only when its endpoint is actually loopback.
-    A backend named ollama_local pointed at a Tailscale/LAN host is
-    remote; a remote/specialist backend never qualifies, whatever
-    base_url says. Fail closed on unparseable URLs."""
-    return backend_name == "ollama_local" and is_loopback_url(cfg.base_url)
+    Ollama-type endpoint *and* only when its URL is actually
+    loopback. ``local`` pointed at a Tailscale/LAN host is remote;
+    z2/custom/OpenAI-type endpoints never qualify, whatever the URL
+    says. Fail closed on unparseable URLs."""
+    ep = cfg.endpoint_for(backend_name)
+    return (ep is not None and ep.type == "ollama"
+            and is_loopback_url(ep.base_url))
 
 
 def _notes_context(prompt: str, cfg: Config, backend_name: str,

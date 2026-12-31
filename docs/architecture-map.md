@@ -30,7 +30,7 @@ aia / shell / aiad
 | Core | `agent.py`, `planner.py`, `executor.py`, `router.py` | `run_prompt()` is the one entry. Intent guard + approval gate live here; never bypass. |
 | Tools | `src/ai_apply/tools/` | `provider.py` (ToolProvider/ToolSpec/ToolRegistry), `mcp_client.py`, `mcp_provider.py`, `shell_provider.py`. Built-ins and MCP share the registry. |
 | Plugins | `src/ai_apply/plugins/` | Subclass `Plugin`, declare tools/permissions/risk, register in `default_registry()`. Exposed to the model via `BuiltinPluginProvider`. |
-| LLM backends | `src/ai_apply/llm/` | `generate`/`stream`/`chat_with_tools` (base.py); `supports_tools` advertises real tool calling; `ToolsUnsupportedError` triggers plan fallback. |
+| LLM endpoints | `src/ai_apply/llm/` + `lib/endpoints.py` | Named endpoints (local/z2/custom) via provider registry (`providers.py`, entry-point plugin types); `supports_tools` advertises tool calling; standby never auto-routes; remote needs `network_llm`. |
 | Config/scope | `config.py` | TOML + env, permissions, `[tools]`, `[mcp.servers.*]`, home scope, sensitive paths. |
 | Output | `output.py` | Badges/colours; `sink=` emits Events for daemon/GUI; approval card renders plans and tool calls identically. |
 | Shell/CLI | `shell.py`, `cli.py` | Slash command = `SLASH_COMMANDS` entry + handler; subcommand = one branch in `main()`. `aia tools` / `aia mcp` list the registry. |
@@ -60,6 +60,7 @@ aia / shell / aiad
 ## Guides
 
 - `docs/mcp-servers.md` — add/configure an MCP server (config only)
+- `docs/plugin-hooks.md` — the full hook map (endpoints, providers, plugins, frontends)
 - `docs/adding-a-tool-plugin.md` — write a ToolProvider, worked example
 - `ARCHITECTURE.md` — daemon protocol + frontend recipes
 - `AI_README.md` — vision, spec, quality guidelines
